@@ -12,6 +12,7 @@
 [![PyPI](https://img.shields.io/pypi/v/llmcmd?color=7aa2f7)](https://pypi.org/project/llmcmd/)
 [![Python](https://img.shields.io/pypi/pyversions/llmcmd?color=9d7cd8)](https://pypi.org/project/llmcmd/)
 [![License: MIT](https://img.shields.io/badge/license-MIT-bb9af7)](LICENSE)
+[![GitHub stars](https://img.shields.io/github/stars/0xDEEDEE/llmcmd?style=flat&color=e0af68)](https://github.com/0xDEEDEE/llmcmd/stargazers)
 
 <img src="https://raw.githubusercontent.com/0xDEEDEE/llmcmd/main/assets/demo.svg" alt="llmcmd writing and running a unit test in a C project" width="820">
 
@@ -29,6 +30,10 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
   - a `--plain` mode for classic terminals and scripts
 - 🛡️ **Safe by default.** The model is confined to the project folder, and changes need your OK the first time. Esc stops everything instantly, even a running shell command.
 - 🪶 **Tiny.** About 2,000 lines of Python, and Textual is the only dependency.
+
+<p align="center">
+  ⭐ <b>If llmcmd saves you time, <a href="https://github.com/0xDEEDEE/llmcmd">give it a star on GitHub</a></b>. It's the easiest way to help other local-LLM fans find it.
+</p>
 
 <p align="center">
   📖 <b>New here? Start with the <a href="docs/USAGE.md">step-by-step guide</a></b>. It goes from installing Ollama to your first session, with everyday workflows and tips.
@@ -57,6 +62,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Troubleshooting](#troubleshooting)
 - [Project layout](#project-layout)
 - [Extending llmcmd](#extending-llmcmd)
+- [Support the project](#support-the-project)
 - [Contributing](#contributing)
 - [License](#license)
 
@@ -379,6 +385,15 @@ The last argument decides permissions:
 - `"exec"` asks the first time for each program.
 
 **Change the model's instructions.** Edit `SYSTEM_PROMPT` in `agent.py`.
+
+## Support the project
+
+llmcmd is free and open source, built in spare time by [0xDEEDEE](https://github.com/0xDEEDEE). If you find it useful:
+
+- ⭐ **[Star the repo](https://github.com/0xDEEDEE/llmcmd)**. It really helps people discover it.
+- 🗣️ **Tell others.** Share it with your team, or post about it in local-LLM communities.
+- 🐛 **[Report bugs and ideas](https://github.com/0xDEEDEE/llmcmd/issues).** Tell us which model and task worked well, or didn't.
+- 🔧 **Send a pull request.** New tools, UI polish and model-specific fixes are all welcome.
 
 ## Contributing
 

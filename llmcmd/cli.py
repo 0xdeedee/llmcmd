@@ -8,7 +8,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import __version__, ui
+from . import REPO_URL, __version__, ui
 from .agent import Agent
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
@@ -160,6 +160,7 @@ def pick_model(client: OllamaClient, requested: str | None, interactive: bool) -
 def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
     _setup_readline(agent.ws.root)
     print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.root}"))
+    print(ui.dim("★ ") + ui.blue(REPO_URL.removeprefix("https://")) + ui.dim("  star it if you like it"))
     print(ui.dim("Chat away. /help for commands, Ctrl-C interrupts, Ctrl-D or /exit quits.\n"))
     while True:
         if first:
@@ -255,7 +256,8 @@ def main(argv: list[str] | None = None) -> None:
 
 in the chat:  /help commands · Esc interrupt · F2 select mode · Ctrl-D quit
 note:         the conversation is not saved; each new run starts with an empty context
-guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md""")
+guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md
+home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""")
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
     p.add_argument("-m", "--model", default=os.environ.get("LLMCMD_MODEL"),
                    help="Ollama model; skips the startup model picker (env LLMCMD_MODEL)")

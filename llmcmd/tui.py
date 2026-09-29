@@ -23,7 +23,7 @@ from textual.message import Message
 from textual.widgets import Button, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from . import __version__, ui
+from . import REPO_URL, __version__, ui
 from .agent import Agent
 from .ollama_client import OllamaClient, OllamaError
 
@@ -75,6 +75,10 @@ def _welcome(version: str, root: str) -> Text:
         t.append_text(info[i])
         if i < len(LOGO) - 1:
             t.append("\n")
+    repo = REPO_URL.removeprefix("https://")
+    t.append("\n" + " " * len(LOGO[0]))
+    t.append_text(Text.assemble(("  ★ ", "bold #e0af68"), (repo, f"underline #7aa2f7 link {REPO_URL}"),
+                                ("  star it if you like it · by 0xDEEDEE", "dim")))
     return t
 
 
