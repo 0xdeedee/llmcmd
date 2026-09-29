@@ -1,0 +1,364 @@
+<div align="center">
+
+```
+╻  ╻  ┏┳┓┏━╸┏┳┓╺┳┓
+┃  ┃  ┃┃┃┃  ┃┃┃ ┃┃
+┗━╸┗━╸╹ ╹┗━╸╹ ╹╺┻┛
+```
+
+**Your own AI coding agent in the terminal, running 100% locally on [Ollama](https://ollama.com).**
+
+[![CI](https://github.com/0xDEEDEE/llmcmd/actions/workflows/ci.yml/badge.svg)](https://github.com/0xDEEDEE/llmcmd/actions/workflows/ci.yml)
+[![PyPI](https://img.shields.io/pypi/v/llmcmd?color=7aa2f7)](https://pypi.org/project/llmcmd/)
+[![Python](https://img.shields.io/pypi/pyversions/llmcmd?color=9d7cd8)](https://pypi.org/project/llmcmd/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-bb9af7)](LICENSE)
+
+<img src="https://raw.githubusercontent.com/0xDEEDEE/llmcmd/main/assets/demo.svg" alt="llmcmd writing and running a unit test in a C project" width="820">
+
+</div>
+
+llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without the cloud. You chat with a model running on your own machine, and it works on your project for you. It explores the code, reads and searches files, writes and edits them, and runs your builds, tests and git commands, one tool after another, until the job is done.
+
+- 🔒 **Fully local.** Your code, prompts and commands never leave your computer. No API keys, no accounts, no telemetry.
+- 🛠️ **Real agent, real tools.** Eleven built-in tools for files, search and shell, driven by Ollama's native tool calling.
+- ♾️ **Built for big jobs.** There's no step limit, and automatic context management lets a model work through hundreds of files without losing track of the task.
+- 🖥️ **A beautiful terminal UI.**
+  - full-screen frame with Markdown replies and a live spinner
+  - an input box that grows with your text
+  - copyable text everywhere
+  - a `--plain` mode for classic terminals and scripts
+- 🛡️ **Safe by default.** The model is confined to the project folder, and changes need your OK the first time. Esc stops everything instantly, even a running shell command.
+- 🪶 **Tiny.** About 2,000 lines of Python, and Textual is the only dependency.
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/0xDEEDEE/llmcmd/main/assets/permission.svg" alt="first-use permission dialog" width="680">
+</p>
+
+---
+
+## Contents
+
+- [Requirements](#requirements)
+- [Installation](#installation)
+- [Quick start](#quick-start)
+- [The interface](#the-interface)
+- [Command-line options](#command-line-options)
+- [Chat commands](#chat-commands)
+- [What the model can do](#what-the-model-can-do)
+- [Permissions and safety](#permissions-and-safety)
+- [Big tasks and the context window](#big-tasks-and-the-context-window)
+- [Choosing a model](#choosing-a-model)
+- [Running several instances](#running-several-instances)
+- [Files llmcmd creates](#files-llmcmd-creates)
+- [Troubleshooting](#troubleshooting)
+- [Project layout](#project-layout)
+- [Extending llmcmd](#extending-llmcmd)
+- [Contributing](#contributing)
+- [License](#license)
+
+---
+
+## Requirements
+
+- **Python 3.10 or newer**
+- **Ollama**, running locally or on another machine you can reach, with at least one model pulled
+- **Textual**, which is installed automatically. It draws the full-screen interface. Without it, llmcmd falls back to a plain scrolling chat.
+
+## Installation
+
+With [pipx](https://pipx.pypa.io) (recommended for command-line tools):
+
+```bash
+pipx install llmcmd
+```
+
+Or with pip:
+
+```bash
+pip install llmcmd
+```
+
+Or the latest version from GitHub:
+
+```bash
+pipx install git+https://github.com/0xDEEDEE/llmcmd.git
+```
+
+From a local checkout, for hacking on it:
+
+```bash
+git clone https://github.com/0xDEEDEE/llmcmd.git && cd llmcmd
+pip install -e ".[dev]"        # editable install, plus test tools
+```
+
+Then make sure Ollama is running and has a model:
+
+```bash
+ollama serve            # not needed if the Ollama app is already running
+ollama pull qwen3:32b   # or any other model that supports tool calling
+```
+
+## Quick start
+
+```bash
+cd ~/devel/myproject           # the folder you want the model to work on
+llmcmd                         # pick a model, then chat
+```
+
+At startup llmcmd shows the models installed in Ollama, with their size and quantization. Pick one with the arrow keys and Enter, by typing its number, or by typing part of its name. Press Enter to reuse the model from last time.
+
+Then just ask for what you want:
+
+```
+$> give me a short description of every project in this folder
+$> add a unit test for parse_header() in src/protocol.c and run the tests
+$> rename all *.jpeg files under assets/ to *.jpg
+$> the build fails, read the error and fix it
+```
+
+More ways to start:
+
+```bash
+llmcmd "scan this folder"             # send a first message right away, then keep chatting
+llmcmd -m qwen3:32b                   # skip the model list
+llmcmd -r ~/devel/other-project       # work on another folder
+llmcmd --once "count lines per file"  # answer once and exit (good for scripts)
+llmcmd --plain                        # plain scrolling chat, no frame
+```
+
+## The interface
+
+llmcmd runs full-screen inside a rounded frame:
+
+- **The top edge** shows the model and the project folder.
+- **The chat area** scrolls with the conversation:
+  - your messages start with `$>`
+  - the model's actions show as `▸ tool(...)`, followed by `✓ result` or `✗ error`
+  - replies start with `◆ model` and are rendered as Markdown
+- **The spinner** above the input shows what's happening, with a seconds counter: *thinking*, *writing*, *running list_dir*, or *waiting for your answer*.
+- **The input box** at the bottom starts with `$>`. It wraps long text and grows upward, up to 10 lines, so everything you type stays visible.
+- **The bottom edge** shows the status and the main keys.
+
+Permission questions and the model picker open as pop-up dialogs.
+
+### Keys
+
+| Key | Action |
+|---|---|
+| **Enter** | Send the message |
+| **`\` then Enter** | Start a new line in the input instead of sending |
+| **↑ / ↓** | Move through wrapped lines. At the top or bottom line, step through previous inputs, including ones from earlier sessions. |
+| **Esc** | Interrupt the model right away, even while Ollama is still loading the model. Also stops a running shell command. |
+| **Ctrl-C** | Copy the selected text. With nothing selected, it works like Esc. |
+| **Mouse drag** | Select text anywhere in the chat |
+| **PgUp / PgDn**, mouse wheel | Scroll the chat |
+| **Ctrl-D** | Quit |
+
+Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as iTerm2.
+
+### Plain mode
+
+`--plain` gives you a classic scrolling chat without the frame. It's handy for terminals that don't handle full-screen apps well, or if you prefer normal terminal scrollback. It has the same features and commands, and a spinner while the model thinks. When input or output is piped (`llmcmd "…" > out.txt`), llmcmd answers the prompt once and exits, like `--once`.
+
+## Command-line options
+
+| Option | Env variable | Default | Meaning |
+|---|---|---|---|
+| `prompt …` | | — | First message to send. The chat continues afterwards. |
+| `-m`, `--model NAME` | `LLMCMD_MODEL` | ask at startup | Ollama model to use. Setting it skips the model list. |
+| `-r`, `--root DIR` | | current folder | Project folder the model works in |
+| `--host URL` | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama is running |
+| `-1`, `--once` | | off | Answer the prompt and exit |
+| `--plain` | | off | Plain scrolling chat instead of the framed UI |
+| `-y`, `--yes` | | off | Approve every action without asking |
+| `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
+| `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
+| `--timeout SEC` | | `0` (none) | Time limit for each shell command |
+| `-v`, `--verbose` | | off | Show full tool output, token counts and tokens/s |
+| `--version`, `-h` | | | Show the version or the help |
+
+Examples:
+
+```bash
+llmcmd -r ~/devel/yoyo -m qwen3:32b --ctx 65536            # big project, big context
+llmcmd --once -y "summarize what changed in git today" > today.txt
+LLMCMD_MODEL=gpt-oss:20b llmcmd                            # default model via env
+```
+
+## Chat commands
+
+Type these in the input box:
+
+| Command | What it does |
+|---|---|
+| `/help` | Show commands and keys |
+| `/model` | Open the model list and switch. The conversation continues with the new model. |
+| `/model <name>` | Switch directly. A unique part of the name is enough (`/model qwen`). |
+| `/models` | List installed models |
+| `/tools` | List the tools the model can use |
+| `/perms` | Show the permissions you've approved for this project |
+| `/reset-perms` | Forget those approvals |
+| `/clear` | Start a fresh conversation |
+| `/verbose` | Toggle full tool output and speed info |
+| `/exit` | Quit (same as Ctrl-D) |
+
+## What the model can do
+
+| Tool | Purpose | Asks permission? |
+|---|---|---|
+| `list_dir` | List a folder, optionally as a full recursive tree | no |
+| `read_file` | Read a file with line numbers, whole or by line range | no |
+| `find_files` | Find files and folders by pattern (`*.c`, `src/**/test_*`) | no |
+| `search_text` | Search file contents, like grep, with plain text or a regex | no |
+| `file_info` | Size, type and modification time of a path | no |
+| `write_file` | Create or overwrite a file, or append to it | first time |
+| `edit_file` | Replace an exact snippet in a file | first time |
+| `make_dir` | Create folders | first time |
+| `move_path` | Move or rename | first time |
+| `delete_path` | Delete a file or folder | first time |
+| `run_command` | Run a shell command in the project | first time **for each program** |
+
+Files are read and searched in full, with no size or result caps. Shell commands have no time limit by default, and Esc stops them.
+
+Some models write their tool calls as JSON text instead of using Ollama's tool-calling feature. llmcmd recognizes that and runs the tool anyway, and hides the raw JSON.
+
+## Permissions and safety
+
+Tools that only look around never ask. Tools that change something ask **the first time** they're used in a project:
+
+- **File tools** ask once per tool: once for `write_file`, once for `delete_path`, and so on.
+- **Shell commands** ask once per program: once for `git`, once for `make`, once for `rm`, and so on.
+
+At the prompt you can answer:
+
+- **y**: allow, and remember it for this project
+- **o**: allow this one time only
+- **n**: deny. You can type a reason, and the model sees it so it can adjust its approach.
+
+Approvals are stored in `<project>/.llmcmd/permissions.json`. Use `/perms` to see them and `/reset-perms` to clear them. Use `-y` to skip all prompts, for example for unattended runs.
+
+Built-in rules:
+
+- **The model can't leave the project folder.** Paths outside it, including `../` tricks and absolute paths, are rejected.
+- **Scans skip noise folders:** `.git`, `build`, `dist`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.idea`, `.vscode` and `.llmcmd`.
+- **`edit_file` refuses ambiguous edits.** If the text to replace appears more than once, it asks the model for more context instead of guessing.
+- **The workspace root itself can't be deleted.**
+
+> ⚠️ A command's permission is based on its **first program only**. Once you approve `git`, a command like `git status && rm -rf src` runs without asking again. Approve shell programs with that in mind.
+
+## Big tasks and the context window
+
+llmcmd is built for long jobs, such as "go through all 300 source files and add license headers". It has **no step limit**. The model keeps calling tools until it says it's finished, and you can stop it any time with Esc.
+
+The one real limit is the model's **context window** (`--ctx`, 16k tokens by default). When a conversation outgrows it, Ollama silently throws away the *oldest* part, which includes llmcmd's instructions and your original task. The model then forgets what it was doing. To prevent that, llmcmd shrinks the conversation itself before each request, in three stages:
+
+1. **Stubs:** old tool outputs and old file contents that were written are replaced with short placeholders. The model can simply read the file again if it needs it.
+2. **Trimming:** a single huge output is cut in the middle, with a note telling the model to read that part by line range.
+3. **Progress note:** the oldest finished rounds are removed. A progress note replaces them, listing every file changed so far, so the model doesn't redo work.
+
+Your task and the most recent steps are always kept. A dim `[context: …]` line in the chat shows when this happens.
+
+**Tip:** a bigger context means less shrinking and better results on large jobs. Use `--ctx 32768` or `--ctx 65536` if the model and your RAM allow it. The context memory comes on top of the model's own size.
+
+## Choosing a model
+
+Use a model that supports **tool calling** in Ollama. Good choices:
+
+| Model | Notes |
+|---|---|
+| `qwen3` (e.g. `qwen3:32b`) | Reliable tool calling and good at code. A solid default. |
+| `gpt-oss` (e.g. `gpt-oss:20b`) | Fast, and calls tools cleanly |
+| `qwen2.5-coder` | Code-focused |
+| `mistral-small3.x` | Good all-rounder |
+| `llama4` (e.g. `llama4:scout`) | Strong, but very large, and sometimes writes tool calls as text (which llmcmd handles) |
+
+Small models (under ~7B) often struggle with multi-step tool use.
+
+## Running several instances
+
+You can run llmcmd in several terminals at the same time against the same Ollama:
+
+- **Replies take turns.** By default Ollama answers one request per model at a time. To run them in parallel, run the command below and restart Ollama. Each parallel slot needs extra memory for its own context.
+  ```bash
+  launchctl setenv OLLAMA_NUM_PARALLEL 2
+  ```
+- **Use the same model and the same `--ctx` in every terminal.** Then Ollama keeps a single copy of the model loaded. Different models or context sizes make Ollama reload models back and forth, which is slow.
+- **Point each instance at a different project folder.** Two agents editing the same files don't know about each other.
+
+## Files llmcmd creates
+
+| File | What's in it |
+|---|---|
+| `~/.llmcmd/config.json` | Last model you picked |
+| `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
+| `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
+
+Conversations themselves are **not** saved between sessions. Each start is a fresh conversation.
+
+## Troubleshooting
+
+**"Cannot reach Ollama at http://localhost:11434"**
+Ollama isn't running. Start the Ollama app or run `ollama serve`. If Ollama runs on another machine, use `--host http://that-machine:11434`, and start Ollama there with `OLLAMA_HOST=0.0.0.0`.
+
+**"Ollama has no models"**
+Pull one: `ollama pull qwen3:32b`.
+
+**The first answer takes very long**
+Ollama is loading the model into memory, which can take a minute for large models. The spinner keeps counting. Later answers are faster.
+
+**The model loops, forgets the task or gives up halfway**
+Raise the context: `--ctx 32768` or more. If that doesn't help, try another model. See [Choosing a model](#choosing-a-model).
+
+**The model prints JSON instead of doing anything**
+The model doesn't support tool calling well. Switch to one from the list above.
+
+**Mouse selection doesn't work the way my terminal usually does**
+Full-screen apps capture the mouse. Drag to select inside llmcmd and press Ctrl-C to copy. To use your terminal's own selection instead, hold **Option** (iTerm2) or **Fn** (Terminal.app) while dragging, or run with `--plain`.
+
+**Changes to the code don't show up**
+Install from your checkout with `pip install -e .`, so the command points at that folder.
+
+## Project layout
+
+```
+llmcmd/
+├── pyproject.toml          package metadata, `llmcmd` command entry point
+├── README.md · CHANGELOG.md · CONTRIBUTING.md · LICENSE
+├── assets/                 screenshots used in this README
+├── tests/                  pytest suite (runs against a fake Ollama, no GPU needed)
+└── llmcmd/
+    ├── __main__.py         `python -m llmcmd`
+    ├── cli.py              options, model picker, plain-mode chat, slash commands
+    ├── tui.py              full-screen framed UI (Textual): chat, input, spinner, dialogs
+    ├── agent.py            the loop: send chat → run tool calls → repeat; context management
+    ├── ollama_client.py    streaming client for Ollama's /api/chat, with instant abort
+    ├── tools.py            file and shell tools, confined to the project folder
+    ├── permissions.py      first-use permission prompts, saved per project
+    └── ui.py               terminal colors, spinner, and the output interface both UIs share
+```
+
+How the parts fit together: `cli.py` starts either the framed UI (`tui.py`) or the plain chat. Both drive the same `Agent`. The agent sends the conversation and the tool definitions to Ollama. When the model asks for a tool, the agent checks permissions, runs the tool from `tools.py`, adds the result to the conversation, and asks the model again. The loop continues until the model replies without asking for a tool.
+
+## Extending llmcmd
+
+**Add a tool.** Write a method on `Workspace` in `tools.py` that returns a string, then register it in `build_tools()`:
+
+```python
+Tool("count_lines", "Count lines in a file.",
+     _obj({"path": S}, ["path"]), ws.count_lines, "read"),
+```
+
+The last argument decides permissions:
+- `"read"` never asks.
+- `"write"` asks the first time.
+- `"exec"` asks the first time for each program.
+
+**Change the model's instructions.** Edit `SYSTEM_PROMPT` in `agent.py`.
+
+## Contributing
+
+Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup. The tests run without Ollama: `pip install -e ".[dev]" && pytest`.
+
+## License
+
+[MIT](LICENSE) © 0xDEEDEE. Free to use, modify and share.

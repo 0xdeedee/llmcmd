@@ -1,0 +1,395 @@
+"""The agent loop: send conversation to Ollama, execute requested tools, repeat."""
+
+from __future__ import annotations
+
+import json
+import platform
+import re
+import itertools
+import threading
+from datetime import date
+
+from . import ui
+from .ollama_client import OllamaClient
+from .permissions import Permissions
+from .tools import Tool, ToolError, Workspace, build_tools, call_tool, command_program
+
+SYSTEM_PROMPT = """You are llmcmd, a coding and file-system assistant running in the user's terminal.
+You work inside the workspace root: {root}
+OS: {os}. Today: {today}.
+
+You can call tools to inspect and change files and to run shell commands.
+Guidelines:
+- Explore before changing things: use list_dir, find_files, search_text and read_file.
+- All paths are relative to the workspace root; you cannot touch anything outside it.
+- To modify an existing file prefer edit_file with an exact snippet; use write_file for new files or full rewrites.
+- Use run_command for builds, tests, git, etc. Keep commands non-interactive.
+- If a tool returns an error or permission is denied, adapt; do not repeat the same call blindly.
+- Large tasks are fine: work through them file by file until everything is done; do not stop early to ask.
+- To keep within your context window, llmcmd may replace older tool outputs with a short stub.
+  If you need that content again, just call the tool again.
+- When done, reply with a short summary of what you did. Be concise.
+
+Top level of the workspace:
+{listing}
+"""
+
+
+def _parse_args(raw) -> dict:
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, str):
+        try:
+            v = json.loads(raw)
+            return v if isinstance(v, dict) else {}
+        except ValueError:
+            return {}
+    return {}
+
+
+# Special tokens some chat templates leak into the text (Llama 3/4, Qwen, etc.)
+_LEAKED = re.compile(r"<\|[a-z_]+\|>|</?tool_call>|</?function[^>]*>")
+_DECODER = json.JSONDecoder()
+
+
+def _as_call(obj, tools: dict[str, Tool]) -> dict | None:
+    if not isinstance(obj, dict):
+        return None
+    fn = obj.get("function") if isinstance(obj.get("function"), dict) else obj
+    name = fn.get("name")
+    if name not in tools:
+        return None
+    args = _parse_args(fn.get("arguments", fn.get("parameters", {})))
+    if args.get("path") == "":
+        args["path"] = "."
+    return {"function": {"name": name, "arguments": args}}
+
+
+def _tool_calls_from_text(text: str, tools: dict[str, Tool]) -> list[dict]:
+    """Fallback for models that print tool calls as JSON text instead of native tool calls.
+
+    Scans the whole reply for JSON objects/arrays (inside code fences, after leaked
+    template tokens such as 'assistant' or <|python_start|>, repeated, etc.) and
+    returns every one that names a known tool, de-duplicated.
+    """
+    s = _LEAKED.sub(" ", text)
+    calls: list[dict] = []
+    seen: set[str] = set()
+    i = 0
+    while i < len(s):
+        if s[i] not in "{[":
+            i += 1
+            continue
+        try:
+            obj, end = _DECODER.raw_decode(s, i)
+        except ValueError:
+            i += 1
+            continue
+        items = obj if isinstance(obj, list) else [obj]
+        for it in items:
+            c = _as_call(it, tools)
+            if c:
+                key = json.dumps(c, sort_keys=True)
+                if key not in seen:
+                    seen.add(key)
+                    calls.append(c)
+        i = end
+    return calls
+
+
+_ROLE_PREFIX = re.compile(r"^\s*(?:assistant|ipython)\b\s*", re.I)
+
+
+def _looks_like_json_call(text: str) -> bool | None:
+    """True/False once decidable from the start of the reply, None while still ambiguous."""
+    s = _ROLE_PREFIX.sub("", _LEAKED.sub("", text)).lstrip()
+    if not s:
+        return None
+    if s[0] in "{[`<":
+        return True
+    if "assistant".startswith(s.lower()) or "ipython".startswith(s.lower()):
+        return None  # could still be a leaked role word
+    return False
+
+
+class Cancelled(KeyboardInterrupt):
+    """Raised inside the streaming callback when the user interrupts."""
+
+
+class Agent:
+    def __init__(self, client: OllamaClient, model: str, ws: Workspace, perms: Permissions,
+                 num_ctx: int | None = None, max_steps: int = 0, verbose: bool = False,
+                 sink: "ui.Sink | None" = None) -> None:
+        self.client = client
+        self.model = model
+        self.ws = ws
+        self.perms = perms
+        self.tools = build_tools(ws)
+        self.num_ctx = num_ctx
+        self.options = {"num_ctx": num_ctx} if num_ctx else None
+        self.max_steps = max_steps  # 0 = unlimited
+        self.verbose = verbose
+        self.sink = sink or ui.ConsoleSink()
+        self.cancel = threading.Event()
+        ws.cancel = self.cancel  # Esc also kills a running shell command
+        self.reset()
+
+    def reset(self) -> None:
+        try:
+            listing = self.ws.list_dir(".")
+        except Exception:
+            listing = "(unavailable)"
+        self._compacted = set()
+        self._changed: dict[str, None] = {}   # files changed so far (ordered set)
+        self._dropped_rounds = 0
+        self._note: dict | None = None
+        self.messages: list[dict] = [{
+            "role": "system",
+            "content": SYSTEM_PROMPT.format(
+                root=self.ws.root, os=f"{platform.system()} {platform.machine()}",
+                today=date.today().isoformat(), listing=listing),
+        }]
+
+    # ------------------------------------------------------------------ permission text
+    def _describe(self, tool: Tool, args: dict) -> tuple[str, str]:
+        if tool.kind == "exec":
+            cmd = str(args.get("command", ""))
+            return f"run_command:{command_program(cmd)}", f"  $ {cmd}  (cwd: {args.get('cwd', '.')})"
+        if tool.name == "write_file":
+            content = str(args.get("content", ""))
+            preview = "\n".join("    " + l for l in content.splitlines()[:8])
+            more = "\n    …" if content.count("\n") > 8 else ""
+            return tool.name, f"  {'append to' if args.get('append') else 'write'} {args.get('path')} ({len(content)} chars)\n{preview}{more}"
+        if tool.name == "edit_file":
+            return tool.name, (f"  edit {args.get('path')}\n"
+                               f"  - {ui.short(str(args.get('old_text', '')), 200)}\n"
+                               f"  + {ui.short(str(args.get('new_text', '')), 200)}")
+        detail = ", ".join(f"{k}={v!r}" for k, v in args.items())
+        return tool.name, f"  {tool.name}({detail})"
+
+    # ------------------------------------------------------------------ execute one call
+    def _execute(self, name: str, args: dict) -> str:
+        tool = self.tools.get(name)
+        if tool is None:
+            return f"Error: unknown tool '{name}'. Available: {', '.join(self.tools)}"
+
+        arg_str = ", ".join(
+            f"{k}=<{len(v)} chars>" if k in ("content", "old_text", "new_text") and isinstance(v, str)
+            else f"{k}={ui.short(repr(v), 60)}"
+            for k, v in args.items())
+        out = self.sink
+        out.tool_call(name, arg_str)
+
+        if tool.kind != "read":
+            key, summary = self._describe(tool, args)
+            ok, note = self.perms.check(key, summary)
+            if not ok:
+                out.tool_fail("denied")
+                return note
+        try:
+            result = call_tool(tool, args)
+            if tool.kind == "write":
+                for k in ("path", "destination"):
+                    if args.get(k):
+                        self._changed[str(args[k])] = None
+            first = result.splitlines()[0] if result else ""
+            n = result.count("\n")
+            out.tool_ok(ui.short(first, 120) + (f"  (+{n} lines)" if n else ""),
+                        ui.short(result, 2000) if self.verbose else None)
+            return result
+        except ToolError as e:
+            out.tool_fail(str(e))
+            return f"Error: {e}"
+        except TypeError as e:
+            out.tool_fail(f"bad arguments: {e}")
+            return f"Error: bad arguments: {e}"
+        except OSError as e:
+            out.tool_fail(str(e))
+            return f"Error: {e}"
+
+    # ------------------------------------------------------------------ context management
+    # Ollama silently drops the *oldest* tokens (including the system prompt and the
+    # task) when a conversation outgrows num_ctx. To let long tasks run, we shrink old
+    # tool outputs ourselves before that happens, keeping the task and recent work intact.
+    CHARS_PER_TOKEN = 3.2
+    KEEP_RECENT = 6  # newest messages that are never compacted
+
+    def _msg_chars(self, m: dict) -> int:
+        n = len(m.get("content") or "")
+        if m.get("tool_calls"):
+            n += len(json.dumps(m["tool_calls"]))
+        return n
+
+    def _tokens(self) -> int:
+        schema = 2500  # tool definitions + template overhead, roughly
+        return schema + int(sum(self._msg_chars(m) for m in self.messages) / self.CHARS_PER_TOKEN)
+
+    def _fit_context(self) -> None:
+        if not self.num_ctx:
+            return
+        high, target = int(self.num_ctx * 0.80), int(self.num_ctx * 0.55)
+        if self._tokens() <= high:
+            return
+        before = self._tokens()
+        old = self.messages[1:-self.KEEP_RECENT] if len(self.messages) > self.KEEP_RECENT + 1 else []
+        shrunk = 0
+        # 1) oldest first: replace old tool outputs and big written file contents with stubs
+        for m in old:
+            if self._tokens() <= target:
+                break
+            if id(m) in self._compacted:
+                continue
+            if m["role"] == "tool" and len(m.get("content") or "") > 400:
+                first = (m["content"].splitlines() or [""])[0][:160]
+                m["content"] = (f"[older output of {m.get('tool_name', 'tool')} removed to save context; "
+                                f"call the tool again if you need it. It began: {first}]")
+                self._compacted.add(id(m))
+                shrunk += 1
+            elif m["role"] == "assistant" and m.get("tool_calls"):
+                for tc in m["tool_calls"]:
+                    args = (tc.get("function") or {}).get("arguments")
+                    if isinstance(args, dict):
+                        for k in ("content", "old_text", "new_text"):
+                            if isinstance(args.get(k), str) and len(args[k]) > 400:
+                                args[k] = f"[{len(args[k])} chars, removed to save context]"
+                                shrunk += 1
+                self._compacted.add(id(m))
+        # 2) still too big (e.g. one huge recent file): cut the largest tool outputs in the middle
+        guard = 0
+        while self._tokens() > high and guard < 50:
+            guard += 1
+            tools = [m for m in self.messages if m["role"] == "tool"]
+            if not tools:
+                break
+            big = max(tools, key=lambda m: len(m.get("content") or ""))
+            c = big.get("content") or ""
+            if len(c) < 2000:
+                break
+            excess = int((self._tokens() - target) * self.CHARS_PER_TOKEN)
+            keep = max(1000, len(c) - excess)
+            head, tail = c[: keep * 2 // 3], c[-(keep // 3):]
+            omitted = len(c) - len(head) - len(tail)
+            big["content"] = (f"{head}\n... [{omitted} chars omitted to fit the context window; "
+                              f"use read_file with start_line/end_line to see this part] ...\n{tail}")
+            shrunk += 1
+        # 3) still too big (hundreds of rounds): drop the oldest whole rounds (assistant
+        #    message + its tool results) and keep a progress note of what was changed
+        dropped = 0
+        while self._tokens() > high:
+            last_ok = len(self.messages) - self.KEEP_RECENT
+            idx = next((i for i in range(1, last_ok) if self.messages[i]["role"] == "assistant"), None)
+            if idx is None:
+                break
+            j = idx + 1
+            while j < len(self.messages) and self.messages[j]["role"] == "tool":
+                j += 1
+            del self.messages[idx:j]
+            dropped += 1
+        if dropped:
+            self._dropped_rounds += dropped
+            self._update_note()
+            shrunk += dropped
+        if shrunk:
+            self.sink.notice(f"[context: shrank {shrunk} old item(s), ~{before} → ~{self._tokens()} of "
+                             f"{self.num_ctx} tokens]", "dim")
+
+    def _update_note(self) -> None:
+        files = list(self._changed)
+        listing = ", ".join(files)
+        if len(listing) > 3000:  # keep the note itself small; newest files matter most
+            listing = f"{len(files) - 150} earlier files, then: " + ", ".join(files[-150:])
+        text = (f"[llmcmd progress note] {self._dropped_rounds} earlier tool rounds were removed from this "
+                f"conversation to fit the context window. Files changed so far ({len(files)}): "
+                f"{listing or 'none'}. Continue the task from where you are; don't redo finished work.")
+        if self._note is None or self._note not in self.messages:
+            self._note = {"role": "system", "content": text}
+            self.messages.insert(1, self._note)
+        else:
+            self._note["content"] = text
+
+    # ------------------------------------------------------------------ main loop
+    def ask(self, text: str) -> str:
+        out = self.sink
+        self.cancel.clear()
+        self.messages.append({"role": "user", "content": text})
+        final = ""
+        steps = itertools.count() if not self.max_steps else range(self.max_steps)
+        for _ in steps:
+            self._fit_context()
+            # Stream text out, but hold it back while it looks like the model is
+            # writing a tool call as JSON text, so the raw JSON isn't shown.
+            st = {"buf": "", "mode": None}  # mode: None (undecided), "print", "hold"
+
+            def on_token(tok: str) -> None:
+                if self.cancel.is_set():
+                    raise Cancelled()
+                if not st["buf"]:
+                    out.thinking_stop()  # first token arrived
+                st["buf"] += tok
+                if st["mode"] is None:
+                    looks = _looks_like_json_call(st["buf"])
+                    if looks is None:
+                        return
+                    st["mode"] = "hold" if looks else "print"
+                    if st["mode"] == "print":
+                        out.reply_start(self.model)
+                        out.reply_token(st["buf"].lstrip())
+                    return
+                if st["mode"] == "print":
+                    out.reply_token(tok)
+
+            out.thinking_start()
+            try:
+                reply = self.client.chat(self.model, self.messages, tools=[t.schema() for t in self.tools.values()],
+                                         options=self.options, on_token=on_token)
+            except KeyboardInterrupt:
+                if st["mode"] == "print":
+                    out.reply_end()
+                out.notice("[interrupted]", "warn")
+                self.messages.append({"role": "assistant", "content": st["buf"] + " [interrupted by user]"})
+                return final
+            finally:
+                out.thinking_stop()
+            stats = reply.pop("_stats", {})
+            calls = reply.get("tool_calls") or []
+            if not calls and st["mode"] != "print" and reply.get("content"):
+                calls = _tool_calls_from_text(reply["content"], self.tools)
+                if calls:
+                    if self.verbose:
+                        out.notice("[tool call parsed from text]", "dim")
+                    reply = {"role": "assistant", "content": "", "tool_calls": calls}
+                elif st["buf"].strip():
+                    out.reply_start(self.model)  # held text that wasn't a call
+                    out.reply_token(st["buf"].strip())
+                    st["mode"] = "print"
+            if st["mode"] == "print":
+                out.reply_end()
+
+            if self.verbose and stats.get("eval_count") and stats.get("eval_duration"):
+                tps = stats["eval_count"] / (stats["eval_duration"] / 1e9)
+                out.notice(f"[{stats['eval_count']} tokens, {tps:.1f} tok/s]", "dim")
+
+            self.messages.append(reply)
+            final = reply.get("content", "") or final
+            if not calls:
+                return final
+
+            for tc in calls:
+                fn = tc.get("function", {})
+                name = fn.get("name", "")
+                args = _parse_args(fn.get("arguments"))
+                if self.cancel.is_set():
+                    result = "Skipped: interrupted by user."
+                else:
+                    try:
+                        result = self._execute(name, args)
+                    except KeyboardInterrupt:
+                        result = "Interrupted by user."
+                        out.notice("[interrupted]", "warn")
+                self.messages.append({"role": "tool", "tool_name": name, "content": result})
+            if self.cancel.is_set():
+                out.notice("[interrupted]", "warn")
+                return final
+
+        out.notice(f"[stopped after --max-steps {self.max_steps} rounds; say 'continue' to keep going]", "warn")
+        return final

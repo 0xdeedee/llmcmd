@@ -1,0 +1,647 @@
+"""Full-screen framed terminal UI (Textual).
+
+Layout: a rounded border around the whole window, the conversation scrolling inside,
+and a fixed input line at the bottom. Permission prompts and the model picker are
+pop-up dialogs. The agent runs in a worker thread and reports through TuiSink.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from rich.text import Text
+from textual import events, on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.screen import ModalScreen
+from textual.message import Message
+from textual.widgets import Button, Input, Markdown, OptionList, Static, TextArea
+from textual.widgets.option_list import Option
+
+from . import __version__, ui
+from .agent import Agent
+from .ollama_client import OllamaClient, OllamaError
+
+HELP = """\
+/model            pick a model from the list
+/model <name>     switch model directly
+/models           list installed models
+/tools            list tools the model can use
+/perms            show remembered permissions
+/reset-perms      forget remembered permissions
+/clear            start a new conversation
+/verbose          toggle full tool output and token speed
+/exit             quit (or Ctrl-D)
+Mouse-drag selects text anywhere in the chat; Ctrl-C copies it.
+Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""
+
+
+def _short_path(p: Path, limit: int = 40) -> str:
+    try:
+        s = "~/" + p.relative_to(Path.home()).as_posix()
+    except ValueError:
+        s = str(p)
+    return s if len(s) <= limit else "…" + s[-(limit - 1):]
+
+
+LOGO = [
+    "╻  ╻  ┏┳┓┏━╸┏┳┓╺┳┓",
+    "┃  ┃  ┃┃┃┃  ┃┃┃ ┃┃",
+    "┗━╸┗━╸╹ ╹┗━╸╹ ╹╺┻┛",
+]
+LOGO_COLORS = ["#7aa2f7", "#9d7cd8", "#bb9af7"]
+
+
+def _welcome(version: str, root: str) -> Text:
+    info = [
+        Text.assemble(("  local AI coding agent", "bold"), ("  v" + version, "dim")),
+        Text.assemble(("  root ", "dim"), (root, "")),
+        Text.assemble(("  /help", "bold"), (" commands · ", "dim"), ("Esc", "bold"), (" interrupt · ", "dim"),
+                      ("Ctrl-D", "bold"), (" quit", "dim")),
+    ]
+    t = Text()
+    for i, (row, color) in enumerate(zip(LOGO, LOGO_COLORS)):
+        t.append(row, style=f"bold {color}")
+        t.append_text(info[i])
+        if i < len(LOGO) - 1:
+            t.append("\n")
+    return t
+
+
+# ---------------------------------------------------------------------------- dialogs
+class ModelScreen(ModalScreen[str | None]):
+    """Numbered list of installed models; Enter picks, Esc cancels."""
+
+    BINDINGS = [Binding("escape", "cancel", "Cancel")]
+
+    def __init__(self, models: list[dict], default: str | None, host: str) -> None:
+        super().__init__()
+        self.models = models
+        self.default = default
+        self.host = host
+
+    def compose(self) -> ComposeResult:
+        w = max(len(m["name"]) for m in self.models)
+        opts = []
+        for i, m in enumerate(self.models, 1):
+            size = f"{m['size'] / 1e9:.1f} GB" if m["size"] else ""
+            label = Text.assemble(
+                (f"{i:>2}) ", "dim"), (f"{m['name']:<{w}}  ", "bold"),
+                (f"{m['params']:>8}  {m['quant']:<8} {size:>9}", "dim"),
+                ("  (last used)" if m["name"] == self.default else "", "green"),
+            )
+            opts.append(Option(label, id=m["name"]))
+        with Vertical(id="dialog") as d:
+            d.border_title = "Choose a model"
+            d.border_subtitle = f"{self.host} · ↑↓ or number · Enter · Esc"
+            yield OptionList(*opts, id="models")
+
+    def on_mount(self) -> None:
+        ol = self.query_one(OptionList)
+        names = [m["name"] for m in self.models]
+        ol.highlighted = names.index(self.default) if self.default in names else 0
+        ol.focus()
+
+    def on_key(self, event) -> None:
+        if event.character and event.character.isdigit():
+            idx = int(event.character) - 1
+            if 0 <= idx < len(self.models):
+                event.stop()
+                self.dismiss(self.models[idx]["name"])
+
+    @on(OptionList.OptionSelected)
+    def _picked(self, event: OptionList.OptionSelected) -> None:
+        self.dismiss(event.option.id)
+
+    def action_cancel(self) -> None:
+        self.dismiss(None)
+
+
+class PermissionScreen(ModalScreen[tuple[str, str]]):
+    """Yes (remember) / Once / No, with an optional reason passed back to the model."""
+
+    BINDINGS = [
+        Binding("y", "choose('y')", "Yes"),
+        Binding("o", "choose('o')", "Once"),
+        Binding("n", "choose('n')", "No"),
+        Binding("escape", "choose('n')", "No"),
+    ]
+
+    def __init__(self, key: str, summary: str) -> None:
+        super().__init__()
+        self.key = key
+        self.summary = summary
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog", classes="perm") as d:
+            d.border_title = f"⚠ First use of {self.key}"
+            d.border_subtitle = "y yes, remember · o once · n no"
+            yield Static(Text(self.summary.strip("\n")), id="summary")
+            yield Input(placeholder="reason if you deny (optional, sent to the model)", id="reason")
+            with Horizontal(id="buttons"):
+                yield Button("Yes, remember (y)", id="y", variant="success")
+                yield Button("Once (o)", id="o", variant="primary")
+                yield Button("No (n)", id="n", variant="error")
+
+    def on_mount(self) -> None:
+        self.query_one("#y", Button).focus()
+
+    @on(Button.Pressed)
+    def _pressed(self, event: Button.Pressed) -> None:
+        self.action_choose(event.button.id)
+
+    @on(Input.Submitted, "#reason")
+    def _reason_entered(self) -> None:
+        self.action_choose("n")
+
+    def action_choose(self, choice: str) -> None:
+        reason = self.query_one("#reason", Input).value.strip() if choice == "n" else ""
+        self.dismiss((choice, reason))
+
+
+# ---------------------------------------------------------------------------- input with history
+class PromptArea(TextArea):
+    """Growing, word-wrapping input box.
+
+    Enter sends · a trailing backslash + Enter inserts a new line ·
+    ↑/↓ move through wrapped lines, and recall history once the cursor can't move further.
+    """
+
+    class Submitted(Message):
+        def __init__(self, area: "PromptArea", value: str) -> None:
+            super().__init__()
+            self.area = area
+            self.value = value
+
+    def __init__(self, history_file: Path, **kw) -> None:
+        super().__init__(soft_wrap=True, show_line_numbers=False, highlight_cursor_line=False,
+                         tab_behavior="focus", compact=True, **kw)
+        self._hist_file = history_file
+        try:
+            self._hist = [h.replace("\x1f", "\n") for h in history_file.read_text().splitlines()[-500:]]
+        except OSError:
+            self._hist = []
+        self._hist_pos = len(self._hist)
+
+    @property
+    def value(self) -> str:
+        return self.text
+
+    @value.setter
+    def value(self, text: str) -> None:
+        self.text = text
+        self.move_cursor(self.document.end)
+
+    def remember(self, text: str) -> None:
+        if text and (not self._hist or self._hist[-1] != text):
+            self._hist.append(text)
+            try:
+                with open(self._hist_file, "a") as fh:
+                    fh.write(text.replace("\n", "\x1f") + "\n")  # keep multi-line entries on one line
+            except OSError:
+                pass
+        self._hist_pos = len(self._hist)
+
+    def _recall(self, step: int) -> None:
+        if not self._hist:
+            return
+        self._hist_pos = max(0, min(len(self._hist), self._hist_pos + step))
+        self.value = self._hist[self._hist_pos] if self._hist_pos < len(self._hist) else ""
+
+    async def _on_key(self, event: events.Key) -> None:
+        if event.key == "enter":
+            event.stop()
+            event.prevent_default()
+            row, col = self.cursor_location
+            if col > 0 and self.document.get_line(row)[:col].endswith("\\"):
+                self.replace("\n", (row, col - 1), (row, col))  # "\" + Enter -> new line
+            else:
+                self.post_message(self.Submitted(self, self.text))
+            return
+        await super()._on_key(event)
+
+    def action_cursor_up(self, select: bool = False) -> None:
+        before = self.cursor_location
+        super().action_cursor_up(select)
+        if not select and self.cursor_location == before:
+            self._recall(-1)
+
+    def action_cursor_down(self, select: bool = False) -> None:
+        before = self.cursor_location
+        super().action_cursor_down(select)
+        if not select and self.cursor_location == before:
+            self._recall(1)
+
+
+# ---------------------------------------------------------------------------- sink
+class TuiSink(ui.Sink):
+    """Agent output → widgets. Called from the worker thread."""
+
+    def __init__(self, app: "LlmcmdApp") -> None:
+        self.app = app
+
+    def _ui(self, fn, *a):
+        self.app.call_from_thread(fn, *a)
+
+    def thinking_start(self) -> None:
+        self._ui(self.app.spin_label, "thinking")
+
+    def thinking_stop(self) -> None:
+        self._ui(self.app.spin_label, "working")
+
+    def reply_start(self, model: str) -> None:
+        self._ui(self.app.spin_label, "writing")
+        self._ui(self.app.reply_start, model)
+
+    def reply_token(self, text: str) -> None:
+        self._ui(self.app.reply_token, text)
+
+    def reply_end(self) -> None:
+        self._ui(self.app.reply_end)
+
+    def tool_call(self, name: str, args: str) -> None:
+        self._ui(self.app.spin_label, f"running {name}")
+        self._ui(self.app.add_line, Text.assemble(("▸ ", "cyan"), (name, "bold cyan"), (f"({args})", "dim")), "tool")
+
+    def tool_ok(self, summary: str, full: str | None) -> None:
+        self._ui(self.app.add_line, Text.assemble(("  ✓ ", "green"), (summary, "dim")), "tool")
+        if full:
+            self._ui(self.app.add_line, Text(full, style="dim"), "toolfull")
+
+    def tool_fail(self, message: str) -> None:
+        self._ui(self.app.add_line, Text(f"  ✗ {message}", style="red"), "tool")
+
+    def notice(self, message: str, style: str = "dim") -> None:
+        st = {"warn": "yellow", "error": "red"}.get(style, "dim")
+        self._ui(self.app.add_line, Text(message.strip(), style=st), "notice")
+
+
+# ---------------------------------------------------------------------------- app
+class LlmcmdApp(App):
+    TITLE = "llmcmd"
+    CSS = """
+    Screen { background: $background; }
+    #frame {
+        height: 1fr;
+        border: round $accent;
+        border-title-color: $accent;
+        border-title-style: bold;
+        border-subtitle-color: $text-muted;
+        padding: 0 1;
+    }
+    #log { height: 1fr; scrollbar-size-vertical: 1; }
+    #log > Static { width: 1fr; }
+    .user { margin-top: 1; text-style: bold; }
+    .reply-head { margin-top: 1; color: $accent; }
+    .reply { padding-left: 2; }
+    Markdown.reply { margin: 0; padding: 0 0 0 2; background: transparent; }
+    Markdown.reply MarkdownHeader { margin: 1 0 0 0; }
+    Markdown.reply > *:first-child { margin-top: 0; }
+    .tool { padding-left: 1; }
+    .toolfull { padding-left: 4; }
+    .notice { margin-top: 1; }
+    .banner { margin: 1 0 0 0; }
+    #spinner { height: 1; color: $accent; display: none; }
+    #spinner.on { display: block; }
+    #inputbar { height: auto; border-top: solid $accent 50%; }
+    #prompt-sign { width: 3; height: 1; color: $accent; text-style: bold; }
+    #prompt { border: none; height: auto; min-height: 1; max-height: 10; padding: 0 0;
+              background: $background; }
+    #prompt:focus { border: none; background: $background; }
+
+    ModalScreen { align: center middle; background: $background 60%; }
+    #dialog {
+        width: 80%; max-width: 110; height: auto; max-height: 80%;
+        border: round $accent; background: $surface; padding: 1 2;
+        border-subtitle-color: $text-muted;
+    }
+    #dialog.perm { border: round $warning; border-title-color: $warning; }
+    #models { height: auto; max-height: 20; border: none; }
+    #summary { margin-bottom: 1; }
+    #reason { margin-bottom: 1; }
+    #buttons { height: auto; align-horizontal: right; }
+    #buttons Button { margin-left: 1; }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+c", "copy_or_interrupt", "Copy / interrupt", priority=True),
+        Binding("escape", "interrupt", "Interrupt"),
+        Binding("ctrl+d", "quit_app", "Quit", priority=True),
+        Binding("pageup", "scroll(-1)", show=False),
+        Binding("pagedown", "scroll(1)", show=False),
+    ]
+
+    def __init__(self, agent: Agent, client: OllamaClient, first_prompt: str | None,
+                 load_config, save_config) -> None:
+        super().__init__()
+        self.agent = agent
+        self.client = client
+        self.first_prompt = first_prompt
+        self.load_config = load_config
+        self.save_config = save_config
+        self.busy = False
+        self._reply: Static | None = None
+        self._reply_text = ""
+        self._pending_perm = None
+        self._spin_label = "thinking"
+        self._spin_i = 0
+        self._spin_t0 = 0.0
+        agent.sink = TuiSink(self)
+        agent.perms.asker = self._ask_permission
+
+    # ------------------------------------------------------------------ layout
+    def compose(self) -> ComposeResult:
+        with Vertical(id="frame"):
+            yield VerticalScroll(id="log")
+            yield Static(id="spinner")
+            with Horizontal(id="inputbar"):
+                yield Static("$> ", id="prompt-sign")
+                yield PromptArea(Path.home() / ".llmcmd_history", id="prompt",
+                                  placeholder="Ask something, or /help")
+
+    def on_mount(self) -> None:
+        self.theme = "tokyo-night" if "tokyo-night" in self.available_themes else self.theme
+        self._spin_timer = self.set_interval(0.08, self._spin_tick, pause=True)
+        self._set_status()
+        self.add_line(_welcome(__version__, _short_path(self.agent.ws.root, 60)), "banner")
+        if self.agent.model:
+            self._become_ready()
+        else:
+            self.query_one("#prompt", PromptArea).disabled = True
+            self.pick_model(startup=True)
+
+    def _become_ready(self) -> None:
+        inp = self.query_one("#prompt", PromptArea)
+        inp.disabled = False
+        inp.focus()
+        self._set_status()
+        if self.first_prompt:
+            text, self.first_prompt = self.first_prompt, None
+            self.submit(text)
+
+    def _set_status(self, status: str | None = None) -> None:
+        frame = self.query_one("#frame")
+        model = self.agent.model or "no model"
+        frame.border_title = f" llmcmd ── {model} ── {_short_path(self.agent.ws.root)} "
+        frame.border_subtitle = f" {status or 'ready'} · /help · Esc interrupts · Ctrl-D quits "
+
+    # ------------------------------------------------------------------ spinner
+    def spin_start(self) -> None:
+        self._spin_t0 = time.monotonic()
+        self._spin_label = "thinking"
+        self.query_one("#spinner").add_class("on")
+        self._spin_tick()
+        self._spin_timer.resume()
+
+    def spin_stop(self) -> None:
+        self._spin_timer.pause()
+        self.query_one("#spinner", Static).remove_class("on")
+        self._set_status()
+
+    def spin_label(self, label: str) -> None:
+        self._spin_label = label
+
+    def _spin_tick(self) -> None:
+        frame = ui.SPINNER[self._spin_i % len(ui.SPINNER)]
+        self._spin_i += 1
+        secs = int(time.monotonic() - self._spin_t0)
+        label = f"{self._spin_label}… {secs}s"
+        self.query_one("#spinner", Static).update(
+            Text.assemble((frame + " ", "bold"), (label, ""), ("   Esc to interrupt", "dim")))
+        self._set_status(f"{frame} {label}")
+
+    # ------------------------------------------------------------------ log helpers
+    def _chat(self) -> VerticalScroll:
+        return self.query_one("#log", VerticalScroll)
+
+    def _at_bottom(self) -> bool:
+        log = self._chat()
+        return log.scroll_y >= log.max_scroll_y - 2
+
+    def _mount(self, widget: Static) -> None:
+        stick = self._at_bottom()
+        self._chat().mount(widget)
+        if stick:
+            self._chat().scroll_end(animate=False)
+
+    def add_line(self, content, cls: str = "") -> None:
+        self._mount(Static(content, classes=cls))
+
+    def reply_start(self, model: str) -> None:
+        self._mount(Static(Text(f"◆ {model}"), classes="reply-head"))
+        self._reply_text = ""
+        self._reply = Static("", classes="reply")
+        self._mount(self._reply)
+
+    def reply_token(self, text: str) -> None:
+        if self._reply is None:
+            self.reply_start(self.agent.model)
+        stick = self._at_bottom()
+        self._reply_text += text
+        self._reply.update(Text(self._reply_text))
+        if stick:
+            self._chat().scroll_end(animate=False)
+
+    def reply_end(self) -> None:
+        if self._reply is not None and self._reply_text.strip():
+            # final render with Textual's Markdown widget (selectable, unlike rich Markdown)
+            stick = self._at_bottom()
+            md = Markdown(self._reply_text, classes="reply")
+            self._chat().mount(md, after=self._reply)
+            self._reply.remove()
+            if stick:
+                self.call_after_refresh(self._chat().scroll_end, animate=False)
+        self._reply = None
+
+    # ------------------------------------------------------------------ permission dialog (worker thread)
+    def _ask_permission(self, key: str, summary: str) -> tuple[str, str]:
+        done = threading.Event()
+        result: dict = {}
+
+        def callback(r):
+            result.setdefault("r", r or ("n", ""))
+            done.set()
+
+        self._pending_perm = (done, result)
+        self.call_from_thread(self.spin_label, "waiting for your answer")
+        self.call_from_thread(self.push_screen, PermissionScreen(key, summary), callback)
+        done.wait()
+        self._pending_perm = None
+        if self.agent.cancel.is_set():
+            return "n", "User quit."
+        self.call_from_thread(self.spin_label, "working")
+        return result["r"]
+
+    # ------------------------------------------------------------------ model picker
+    @work(exclusive=False, group="picker")
+    async def pick_model(self, startup: bool = False) -> None:
+        try:
+            models = self.client.model_details()
+        except OllamaError as e:
+            self.add_line(Text(str(e), style="red"), "notice")
+            if startup:
+                self.add_line(Text("Start Ollama, then press Ctrl-D and run llmcmd again.", style="yellow"), "notice")
+            return
+        if not models:
+            self.add_line(Text("Ollama has no models. Pull one first, e.g. `ollama pull qwen3`.", style="red"), "notice")
+            return
+        default = self.agent.model or self.load_config().get("last_model")
+        choice = await self.push_screen_wait(ModelScreen(models, default, self.client.host))
+        if choice:
+            self.agent.model = choice
+            self.save_config(last_model=choice)
+            self.add_line(Text(f"Model: {choice}", style="dim"), "notice")
+        elif startup:
+            self.exit()
+            return
+        self._become_ready()
+
+    # ------------------------------------------------------------------ input
+    @on(PromptArea.Submitted)
+    def _submitted(self, event: PromptArea.Submitted) -> None:
+        text = event.value.strip()
+        if not text:
+            return
+        inp = self.query_one("#prompt", PromptArea)
+        if self.busy:
+            self.notify("Still working. Press Esc to interrupt.", severity="warning")
+            return
+        inp.remember(text)
+        inp.value = ""
+        self.submit(text)
+
+    def submit(self, text: str) -> None:
+        if text.startswith("/"):
+            self.command(text)
+            return
+        self._chat().scroll_end(animate=False)
+        self.add_line(Text.assemble(("$> ", "bold blue"), (text, "bold")), "user")
+        self.run_agent(text)
+
+    @work(thread=True, exclusive=True, group="agent")
+    def run_agent(self, text: str) -> None:
+        self.busy = True
+        self.call_from_thread(self.spin_start)
+        try:
+            self.agent.ask(text)
+        except OllamaError as e:
+            self.agent.sink.notice(str(e), "error")
+            if self.agent.messages and self.agent.messages[-1]["role"] == "user":
+                self.agent.messages.pop()
+        except Exception as e:  # keep the UI alive on unexpected errors
+            self.agent.sink.notice(f"Error: {e!r}", "error")
+        finally:
+            self.busy = False
+            self.call_from_thread(self.spin_stop)
+
+    # ------------------------------------------------------------------ slash commands
+    def command(self, text: str) -> None:
+        cmd, _, arg = text.partition(" ")
+        arg = arg.strip()
+        a = self.agent
+        say = lambda s, style="dim": self.add_line(Text(s, style=style), "notice")
+        if cmd in ("/exit", "/quit", "/q"):
+            self.action_quit_app()
+        elif cmd == "/help":
+            say(HELP, "")
+        elif cmd == "/clear":
+            a.reset()
+            self._chat().remove_children()
+            say("Conversation cleared.")
+        elif cmd == "/model" and not arg:
+            self.pick_model()
+        elif cmd == "/model":
+            try:
+                names = self.client.list_models()
+            except OllamaError as e:
+                say(str(e), "red")
+                return
+            m = next((n for n in names if arg in (n, n.removesuffix(":latest"))), None)
+            if not m:
+                pref = [n for n in names if n.startswith(arg)]
+                m = pref[0] if len(pref) == 1 else None
+            if m:
+                a.model = m
+                self.save_config(last_model=m)
+                self._set_status()
+                say(f"Model: {m}")
+            else:
+                say(f"Not found. Installed: {', '.join(names)}", "red")
+        elif cmd == "/models":
+            try:
+                say("\n".join(("* " if n == a.model else "  ") + n for n in self.client.list_models()), "")
+            except OllamaError as e:
+                say(str(e), "red")
+        elif cmd == "/tools":
+            tags = {"read": "", "write": " [asks first time]", "exec": " [asks per program]"}
+            say("\n".join(f"{t.name}{tags[t.kind]} — {t.description}" for t in a.tools.values()), "")
+        elif cmd == "/perms":
+            say("\n".join(sorted(a.perms.approved)) or "No remembered permissions.")
+        elif cmd == "/reset-perms":
+            a.perms.reset()
+            say("Permissions reset.")
+        elif cmd == "/verbose":
+            a.verbose = not a.verbose
+            say(f"verbose={'on' if a.verbose else 'off'}")
+        else:
+            say(f"Unknown command {cmd}. Type /help.", "red")
+
+    # ------------------------------------------------------------------ actions
+    def _copy(self, text: str) -> None:
+        """Copy to the system clipboard. OSC 52 via Textual, plus pbcopy on macOS
+        (Terminal.app ignores OSC 52)."""
+        self.copy_to_clipboard(text)
+        if sys.platform == "darwin":
+            try:
+                subprocess.run(["pbcopy"], input=text.encode(), timeout=2, check=False)
+            except (OSError, subprocess.SubprocessError):
+                pass
+
+    def action_copy_or_interrupt(self) -> None:
+        focused = self.focused
+        text = ""
+        if isinstance(focused, TextArea) and focused.selected_text:
+            text = focused.selected_text
+        else:
+            text = self.screen.get_selected_text() or ""
+        if text:
+            self._copy(text)
+            self.screen.clear_selection()
+            lines = text.count("\n") + 1
+            self.notify(f"Copied {lines} line{'s' if lines != 1 else ''}.", timeout=1.5)
+            return
+        self.action_interrupt()
+
+    def action_interrupt(self) -> None:
+        if self.busy:
+            self.agent.cancel.set()
+            self.agent.client.abort()
+            self.spin_label("interrupting")
+        else:
+            inp = self.query_one("#prompt", PromptArea)
+            if inp.value:
+                inp.value = ""
+            else:
+                self.notify("Ctrl-D or /exit quits.", timeout=2)
+
+    def action_quit_app(self) -> None:
+        self.agent.cancel.set()
+        self.agent.client.abort()
+        pending = self._pending_perm
+        if pending:  # unblock the worker waiting on a permission dialog
+            pending[1].setdefault("r", ("n", "User quit."))
+            pending[0].set()
+        self.exit()
+
+    def action_scroll(self, direction: int) -> None:
+        log = self._chat()
+        (log.scroll_page_down if direction > 0 else log.scroll_page_up)(animate=False)
+
+
+def run_tui(agent: Agent, client: OllamaClient, first_prompt: str | None, load_config, save_config) -> None:
+    LlmcmdApp(agent, client, first_prompt, load_config, save_config).run()

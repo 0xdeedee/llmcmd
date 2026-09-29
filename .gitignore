@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# llmcmd per-project state
+.llmcmd/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

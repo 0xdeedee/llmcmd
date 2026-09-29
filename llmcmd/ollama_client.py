@@ -1,0 +1,195 @@
+"""Minimal Ollama HTTP client (stdlib only) with streaming chat + tool calling."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import socket
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any, Callable, Iterator
+
+
+class OllamaError(RuntimeError):
+    pass
+
+
+class Aborted(KeyboardInterrupt):
+    """The request was cut off by abort() (user pressed Esc)."""
+
+
+class OllamaClient:
+    def __init__(self, host: str, timeout: float | None = None) -> None:
+        # no read timeout: loading a big model or evaluating a long prompt can take many minutes
+        if not host.startswith(("http://", "https://")):
+            host = "http://" + host
+        self.host = host.rstrip("/")
+        self.timeout = timeout
+        self._conn: http.client.HTTPConnection | None = None
+        self._sock: socket.socket | None = None
+        self._aborted = threading.Event()
+        self._lock = threading.Lock()
+
+    def abort(self) -> None:
+        """Cut the in-flight chat request from another thread (also stops generation in Ollama)."""
+        self._aborted.set()
+        with self._lock:
+            sock = self._sock
+        if sock is not None:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def _open_stream(self, path: str, payload: dict):
+        """POST with http.client so the socket can be shut down by abort()."""
+        u = urllib.parse.urlsplit(self.host)
+        cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=self.timeout)
+        with self._lock:
+            self._conn = conn
+        if self._aborted.is_set():
+            raise Aborted()
+        try:
+            conn.connect()
+            with self._lock:
+                # keep our own handle: http.client drops conn.sock once the response starts
+                self._sock = conn.sock
+            if self._aborted.is_set():
+                raise Aborted()
+            conn.request("POST", (u.path or "") + path, body=json.dumps(payload).encode(),
+                         headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+        except OSError as e:
+            if self._aborted.is_set():
+                raise Aborted() from None
+            raise OllamaError(f"Cannot reach Ollama at {self.host} ({e}). Is `ollama serve` running?") from None
+        except http.client.HTTPException:
+            if self._aborted.is_set():
+                raise Aborted() from None
+            raise
+        if resp.status >= 400:
+            body = resp.read().decode(errors="replace")
+            try:
+                body = json.loads(body).get("error", body)
+            except Exception:
+                pass
+            raise OllamaError(f"Ollama returned HTTP {resp.status}: {body}")
+        return resp
+
+    # ------------------------------------------------------------------ low level
+    def _request(self, path: str, payload: dict | None = None, method: str = "POST"):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            self.host + path,
+            data=data,
+            method=method,
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            return urllib.request.urlopen(req, timeout=self.timeout or 30)
+        except urllib.error.HTTPError as e:
+            body = e.read().decode(errors="replace")
+            try:
+                body = json.loads(body).get("error", body)
+            except Exception:
+                pass
+            raise OllamaError(f"Ollama returned HTTP {e.code}: {body}") from None
+        except urllib.error.URLError as e:
+            raise OllamaError(
+                f"Cannot reach Ollama at {self.host} ({e.reason}). Is `ollama serve` running?"
+            ) from None
+
+    # ------------------------------------------------------------------ API
+    def model_details(self) -> list[dict]:
+        """Installed models: [{"name", "size", "params", "quant", "family"}], sorted by name."""
+        with self._request("/api/tags", method="GET") as r:
+            data = json.load(r)
+        out = []
+        for m in data.get("models", []):
+            d = m.get("details") or {}
+            out.append({
+                "name": m["name"],
+                "size": m.get("size", 0),
+                "params": d.get("parameter_size", ""),
+                "quant": d.get("quantization_level", ""),
+                "family": d.get("family", ""),
+            })
+        return sorted(out, key=lambda x: x["name"])
+
+    def list_models(self) -> list[str]:
+        return [m["name"] for m in self.model_details()]
+
+    def _stream_lines(self, resp) -> Iterator[dict]:
+        for raw in resp:
+            line = raw.strip()
+            if not line:
+                continue
+            obj = json.loads(line)
+            if "error" in obj:
+                raise OllamaError(obj["error"])
+            yield obj
+
+    def chat(
+        self,
+        model: str,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+        options: dict | None = None,
+        on_token: Callable[[str], None] | None = None,
+    ) -> dict:
+        """Stream a chat turn. Calls on_token for each text chunk.
+
+        Returns the assembled assistant message:
+        {"role": "assistant", "content": str, "tool_calls": [...]}
+        """
+        payload: dict[str, Any] = {"model": model, "messages": messages, "stream": True}
+        if tools:
+            payload["tools"] = tools
+        if options:
+            payload["options"] = options
+
+        content_parts: list[str] = []
+        thinking_parts: list[str] = []
+        tool_calls: list[dict] = []
+        stats: dict = {}
+        self._aborted.clear()
+        try:
+            resp = self._open_stream("/api/chat", payload)
+            for chunk in self._stream_lines(resp):
+                msg = chunk.get("message") or {}
+                text = msg.get("content") or ""
+                if text:
+                    content_parts.append(text)
+                    if on_token:
+                        on_token(text)
+                if msg.get("thinking"):
+                    thinking_parts.append(msg["thinking"])
+                for tc in msg.get("tool_calls") or []:
+                    tool_calls.append(tc)
+                if chunk.get("done"):
+                    stats = {
+                        k: chunk.get(k)
+                        for k in ("eval_count", "eval_duration", "prompt_eval_count")
+                        if k in chunk
+                    }
+                    break
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            if self._aborted.is_set():
+                raise Aborted() from None
+            raise OllamaError(f"Connection to Ollama failed: {e}") from None
+        finally:
+            with self._lock:
+                conn, self._conn, self._sock = self._conn, None, None
+            if conn is not None:
+                conn.close()
+        if self._aborted.is_set() and not tool_calls and not content_parts:
+            raise Aborted()
+
+        out: dict[str, Any] = {"role": "assistant", "content": "".join(content_parts)}
+        if tool_calls:
+            out["tool_calls"] = tool_calls
+        out["_stats"] = stats
+        return out

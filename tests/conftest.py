@@ -1,0 +1,112 @@
+"""Shared fixtures: a tiny in-process fake Ollama server, and a scratch workspace."""
+
+from __future__ import annotations
+
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Callable
+
+import pytest
+
+MODELS = [
+    {"name": "qwen3:32b", "size": 20_200_000_000,
+     "details": {"parameter_size": "32.8B", "quantization_level": "Q4_K_M"}},
+    {"name": "gpt-oss:20b", "size": 13_800_000_000,
+     "details": {"parameter_size": "20.9B", "quantization_level": "MXFP4"}},
+]
+
+
+class FakeOllama:
+    """Scripted stand-in for Ollama's /api/tags and streaming /api/chat.
+
+    `script(request, n)` returns the assistant message dict for the n-th chat call.
+    Every request body is kept in `requests` for assertions.
+    """
+
+    def __init__(self, script: Callable[[dict, int], dict]) -> None:
+        self.script = script
+        self.requests: list[dict] = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *a):  # silence
+                pass
+
+            def _send(self, body: bytes) -> None:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                self._send(json.dumps({"models": MODELS}).encode())
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                n = len(outer.requests)
+                outer.requests.append(req)
+                msg = outer.script(req, n)
+                chunks = []
+                text = msg.get("content", "")
+                for i in range(0, len(text), 7):  # stream text in small pieces
+                    chunks.append({"message": {"role": "assistant", "content": text[i:i + 7]}, "done": False})
+                chunks.append({"message": {"role": "assistant", "content": "",
+                                           "tool_calls": msg.get("tool_calls", [])},
+                               "done": True, "eval_count": 10, "eval_duration": 1e9})
+                self._send("".join(json.dumps(c) + "\n" for c in chunks).encode())
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def call(name: str, **args) -> dict:
+    """Shorthand for one native tool call."""
+    return {"function": {"name": name, "arguments": args}}
+
+
+@pytest.fixture
+def fake_ollama():
+    servers: list[FakeOllama] = []
+
+    def start(script: Callable[[dict, int], dict]) -> FakeOllama:
+        s = FakeOllama(script)
+        servers.append(s)
+        return s
+
+    yield start
+    for s in servers:
+        s.close()
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Path:
+    """A small project folder with some files and noise directories."""
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "main.c").write_text("int main(void) {\n    // TODO: blink\n    return 0;\n}\n")
+    (tmp_path / "README.md").write_text("# demo\n")
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text("TODO inside git\n")
+    (tmp_path / "build").mkdir()
+    (tmp_path / "build" / "out.txt").write_text("TODO inside build\n")
+    return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(tmp_path_factory, monkeypatch):
+    """Keep config/history writes out of the real home directory."""
+    home = tmp_path_factory.mktemp("home")
+    monkeypatch.setenv("HOME", str(home))
+    import llmcmd.cli as cli
+    monkeypatch.setattr(cli, "CONFIG_FILE", home / ".llmcmd" / "config.json")
+    return home
