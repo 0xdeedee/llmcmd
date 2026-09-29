@@ -151,10 +151,16 @@ Permission questions and the model picker open as pop-up dialogs.
 | **Esc** | Interrupt the model right away, even while Ollama is still loading the model. Also stops a running shell command. |
 | **Ctrl-C** | Copy the selected text. With nothing selected, it works like Esc. |
 | **Mouse drag** | Select text anywhere in the chat |
+| **F2** (Fn+F2 on Mac keyboards) or `/select` | **Select mode**: hands the mouse back to your terminal, so its own drag-marking and **Cmd-C** work as usual. Wheel, ↑/↓ and PgUp/PgDn scroll the chat. Press F2 again to return. |
 | **PgUp / PgDn**, mouse wheel | Scroll the chat |
 | **Ctrl-D** | Quit |
 
 Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as iTerm2.
+
+**Three ways to copy text:**
+1. Drag inside llmcmd, then press Ctrl-C.
+2. Press F2 for select mode, then mark with the mouse as usual and press Cmd-C. Start with `--no-mouse` to always begin in this mode.
+3. `/copy` copies the last reply, and `/copy all` copies the whole conversation. No mouse needed.
 
 ### Plain mode
 
@@ -170,6 +176,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--host URL` | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama is running |
 | `-1`, `--once` | | off | Answer the prompt and exit |
 | `--plain` | | off | Plain scrolling chat instead of the framed UI |
+| `--no-mouse` | | off | Start in select mode, so the terminal keeps the mouse (F2 toggles) |
 | `-y`, `--yes` | | off | Approve every action without asking |
 | `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
@@ -199,6 +206,9 @@ Type these in the input box:
 | `/perms` | Show the permissions you've approved for this project |
 | `/reset-perms` | Forget those approvals |
 | `/clear` | Start a fresh conversation |
+| `/copy` | Copy the last reply to the clipboard |
+| `/copy all` | Copy the whole conversation |
+| `/select` | Toggle select mode (same as F2) |
 | `/verbose` | Toggle full tool output and speed info |
 | `/exit` | Quit (same as Ctrl-D) |
 
@@ -312,8 +322,13 @@ Raise the context: `--ctx 32768` or more. If that doesn't help, try another mode
 **The model prints JSON instead of doing anything**
 The model doesn't support tool calling well. Switch to one from the list above.
 
-**Mouse selection doesn't work the way my terminal usually does**
-Full-screen apps capture the mouse. Drag to select inside llmcmd and press Ctrl-C to copy. To use your terminal's own selection instead, hold **Option** (iTerm2) or **Fn** (Terminal.app) while dragging, or run with `--plain`.
+**Marking text with the mouse doesn't work**
+Full-screen apps capture the mouse, so your terminal's own marking is blocked by default. You can:
+- press **F2** (or type `/select`) to switch to select mode, where marking and Cmd-C work as usual, then press F2 again to get the mouse back
+- start with `llmcmd --no-mouse` to always begin in select mode
+- use `/copy` or `/copy all`, which need no mouse at all
+- hold **Option** (iTerm2) or **Fn** (Terminal.app) while dragging, as a one-off
+- use `--plain`, which never captures the mouse
 
 **Changes to the code don't show up**
 Install from your checkout with `pip install -e .`, so the command points at that folder.

@@ -34,10 +34,14 @@ HELP = """\
 /tools            list tools the model can use
 /perms            show remembered permissions
 /reset-perms      forget remembered permissions
+/select           toggle select mode (same as F2)
+/copy             copy the last reply to the clipboard
+/copy all         copy the whole conversation
 /clear            start a new conversation
 /verbose          toggle full tool output and token speed
 /exit             quit (or Ctrl-D)
 Mouse-drag selects text anywhere in the chat; Ctrl-C copies it.
+F2 toggles select mode: the terminal's own mouse marking and Cmd-C work (PgUp/PgDn scroll).
 Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""
 
 
@@ -225,13 +229,24 @@ class PromptArea(TextArea):
             return
         await super()._on_key(event)
 
+    def _wheel_in_select_mode(self, direction: int) -> bool:
+        app = self.app
+        if getattr(app, "select_mode", False) and not self.text:
+            app.query_one("#log").scroll_relative(y=3 * direction, animate=False)
+            return True
+        return False
+
     def action_cursor_up(self, select: bool = False) -> None:
+        if self._wheel_in_select_mode(-1):
+            return
         before = self.cursor_location
         super().action_cursor_up(select)
         if not select and self.cursor_location == before:
             self._recall(-1)
 
     def action_cursor_down(self, select: bool = False) -> None:
+        if self._wheel_in_select_mode(1):
+            return
         before = self.cursor_location
         super().action_cursor_down(select)
         if not select and self.cursor_location == before:
@@ -332,13 +347,18 @@ class LlmcmdApp(App):
         Binding("ctrl+c", "copy_or_interrupt", "Copy / interrupt", priority=True),
         Binding("escape", "interrupt", "Interrupt"),
         Binding("ctrl+d", "quit_app", "Quit", priority=True),
+        Binding("f2", "toggle_select_mode", "Select mode", priority=True),
         Binding("pageup", "scroll(-1)", show=False),
         Binding("pagedown", "scroll(1)", show=False),
     ]
 
     def __init__(self, agent: Agent, client: OllamaClient, first_prompt: str | None,
-                 load_config, save_config) -> None:
+                 load_config, save_config, select_mode: bool = False) -> None:
         super().__init__()
+        self.select_mode = False          # True = mouse released to the terminal (native selection)
+        self._start_in_select = select_mode
+        self.transcript: list[str] = []   # plain-text copy of the chat, for /copy
+        self.last_reply = ""
         self.agent = agent
         self.client = client
         self.first_prompt = first_prompt
@@ -367,6 +387,8 @@ class LlmcmdApp(App):
     def on_mount(self) -> None:
         self.theme = "tokyo-night" if "tokyo-night" in self.available_themes else self.theme
         self._spin_timer = self.set_interval(0.08, self._spin_tick, pause=True)
+        if self._start_in_select:
+            self.call_after_refresh(self.action_toggle_select_mode)
         self._set_status()
         self.add_line(_welcome(__version__, _short_path(self.agent.ws.root, 60)), "banner")
         if self.agent.model:
@@ -388,7 +410,11 @@ class LlmcmdApp(App):
         frame = self.query_one("#frame")
         model = self.agent.model or "no model"
         frame.border_title = f" llmcmd ── {model} ── {_short_path(self.agent.ws.root)} "
-        frame.border_subtitle = f" {status or 'ready'} · /help · Esc interrupts · Ctrl-D quits "
+        if self.select_mode:
+            frame.border_subtitle = (f" {status or 'ready'} · SELECT MODE: drag to mark, Cmd-C copies"
+                                     f" · PgUp/PgDn scroll · F2 back ")
+        else:
+            frame.border_subtitle = f" {status or 'ready'} · F2 select mode · /help · Esc interrupts · Ctrl-D quits "
 
     # ------------------------------------------------------------------ spinner
     def spin_start(self) -> None:
@@ -431,6 +457,8 @@ class LlmcmdApp(App):
 
     def add_line(self, content, cls: str = "") -> None:
         self._mount(Static(content, classes=cls))
+        if cls != "banner":
+            self.transcript.append(content.plain if isinstance(content, Text) else str(content))
 
     def reply_start(self, model: str) -> None:
         self._mount(Static(Text(f"◆ {model}"), classes="reply-head"))
@@ -448,6 +476,9 @@ class LlmcmdApp(App):
             self._chat().scroll_end(animate=False)
 
     def reply_end(self) -> None:
+        if self._reply_text.strip():
+            self.last_reply = self._reply_text.strip()
+            self.transcript.append(f"◆ {self.agent.model}\n{self.last_reply}")
         if self._reply is not None and self._reply_text.strip():
             # final render with Textual's Markdown widget (selectable, unlike rich Markdown)
             stick = self._at_bottom()
@@ -552,6 +583,8 @@ class LlmcmdApp(App):
         elif cmd == "/clear":
             a.reset()
             self._chat().remove_children()
+            self.transcript.clear()
+            self.last_reply = ""
             say("Conversation cleared.")
         elif cmd == "/model" and not arg:
             self.pick_model()
@@ -585,6 +618,20 @@ class LlmcmdApp(App):
         elif cmd == "/reset-perms":
             a.perms.reset()
             say("Permissions reset.")
+        elif cmd == "/select":
+            self.action_toggle_select_mode()
+        elif cmd == "/copy":
+            if arg == "all":
+                text = "\n\n".join(self.transcript)
+            else:
+                text = self.last_reply
+            if not text:
+                say("Nothing to copy yet.")
+            else:
+                self._copy(text)
+                n = text.count("\n") + 1
+                say(f"Copied {'the whole conversation' if arg == 'all' else 'the last reply'} "
+                    f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
         elif cmd == "/verbose":
             a.verbose = not a.verbose
             say(f"verbose={'on' if a.verbose else 'off'}")
@@ -629,6 +676,23 @@ class LlmcmdApp(App):
             else:
                 self.notify("Ctrl-D or /exit quits.", timeout=2)
 
+    def action_toggle_select_mode(self) -> None:
+        """Release / re-capture the mouse so the terminal's own selection works."""
+        driver = getattr(self, "_driver", None)
+        if driver is None or not hasattr(driver, "_disable_mouse_support"):
+            self.notify("This terminal driver can't switch mouse capture.", severity="warning")
+            return
+        self.select_mode = not self.select_mode
+        if self.select_mode:
+            driver._disable_mouse_support()
+            self.screen.clear_selection()
+            self.notify("Select mode: drag with the mouse to mark text, Cmd-C to copy. F2 to go back.",
+                        timeout=4)
+        else:
+            driver._enable_mouse_support()
+            self.notify("Mouse back in llmcmd.", timeout=2)
+        self._set_status()
+
     def action_quit_app(self) -> None:
         self.agent.cancel.set()
         self.agent.client.abort()
@@ -643,5 +707,6 @@ class LlmcmdApp(App):
         (log.scroll_page_down if direction > 0 else log.scroll_page_up)(animate=False)
 
 
-def run_tui(agent: Agent, client: OllamaClient, first_prompt: str | None, load_config, save_config) -> None:
-    LlmcmdApp(agent, client, first_prompt, load_config, save_config).run()
+def run_tui(agent: Agent, client: OllamaClient, first_prompt: str | None, load_config, save_config,
+            select_mode: bool = False) -> None:
+    LlmcmdApp(agent, client, first_prompt, load_config, save_config, select_mode=select_mode).run()

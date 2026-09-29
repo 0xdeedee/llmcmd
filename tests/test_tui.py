@@ -100,3 +100,34 @@ async def test_input_grows_and_backslash_makes_newline(fake_ollama, workspace):
         await type_text(pilot, "two")
         assert box.text == "one\ntwo"
         await pilot.press("ctrl+d")
+
+
+async def test_select_mode_releases_mouse_and_copy_command(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "Line one of the reply.\n\nLine two."})
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    copied = []
+    app.copy_to_clipboard = copied.append
+    calls = []
+    async with app.run_test(size=(100, 30)) as pilot:
+        # the headless test driver has no real terminal; record the mouse switches instead
+        app._driver._disable_mouse_support = lambda: calls.append("off")
+        app._driver._enable_mouse_support = lambda: calls.append("on")
+        await pilot.pause(0.2)
+        await pilot.press("f2")
+        assert app.select_mode and calls == ["off"]
+        assert "SELECT MODE" in app.query_one("#frame").border_subtitle
+        await pilot.press("f2")
+        assert not app.select_mode and calls == ["off", "on"]
+
+        await type_text(pilot, "hello")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        await type_text(pilot, "/copy")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert copied[-1] == "Line one of the reply.\n\nLine two."
+        await type_text(pilot, "/copy all")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert "$> hello" in copied[-1] and "Line two." in copied[-1]
+        await pilot.press("ctrl+d")

@@ -252,6 +252,8 @@ def main(argv: list[str] | None = None) -> None:
     p.add_argument("-r", "--root", default=".", help="workspace root folder (default: current dir)")
     p.add_argument("-1", "--once", action="store_true", help="answer the prompt and exit instead of staying in chat")
     p.add_argument("--plain", action="store_true", help="plain scrolling chat instead of the full-screen framed UI")
+    p.add_argument("--no-mouse", action="store_true",
+                   help="start in select mode: the terminal keeps the mouse, so its own marking/copy works (F2 toggles)")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve every action (no prompts)")
     p.add_argument("--ctx", type=int, default=int(os.environ.get("LLMCMD_CTX", "16384")),
                    help="context window passed to Ollama as num_ctx (default 16384)")
@@ -288,7 +290,7 @@ def main(argv: list[str] | None = None) -> None:
 
     first = " ".join(args.prompt).strip() or None
     if use_tui:
-        run_tui(agent, client, first, _load_config, _save_config)
+        run_tui(agent, client, first, _load_config, _save_config, select_mode=args.no_mouse)
     elif interactive:
         repl(agent, client, first)
     elif first:
