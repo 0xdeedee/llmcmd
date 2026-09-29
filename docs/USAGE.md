@@ -96,9 +96,19 @@ This time a dialog pops up: **⚠ First use of edit_file**, showing what the mod
 - **o** to allow it just this once
 - **n** to refuse. You can type a reason first, like "don't touch the README, create BUILDING.md instead", and the model sees it and adjusts.
 
-**④ Keep going.** It's a conversation, so follow-ups like "make it shorter" or "now do the same for the tests folder" work, because the model remembers everything from this session.
+**④ Keep going.** It's a conversation, so follow-ups like "make it shorter" or "now do the same for the tests folder" work, because the model remembers everything from *this session*.
 
 **⑤ Quit** with **Ctrl-D** or `/exit`.
+
+> ⚠️ **The context is not kept after you quit.** llmcmd holds the conversation only in memory while it runs. Start it again and the model begins from zero, with no memory of earlier questions, answers or steps. The same happens inside a session when you type `/clear`.
+>
+> What *does* carry over:
+> - your files, including everything the model changed
+> - your typed input history (↑/↓)
+> - the last model you picked
+> - your permission approvals
+>
+> So when you come back to unfinished work, give the model a short recap: *"Yesterday we added tests for protocol.c. Now add the same for crc.c."* It can re-read the files to catch up.
 
 ## 4. How to ask for things
 
@@ -116,7 +126,7 @@ More tips:
 - **Say how to verify.** "…and run the tests" makes the model check its own work.
 - **One goal per request** gives the most reliable results. Big jobs are fine too; see [Big jobs](#8-big-jobs).
 - **Multi-line requests:** end a line with `\` and press Enter to continue on the next line. The input box grows as you type.
-- **Start fresh with `/clear`** when you switch to an unrelated task. Old context can confuse the model.
+- **Start fresh with `/clear`** when you switch to an unrelated task. Old context can confuse the model. Quitting and restarting llmcmd has the same effect, because the context is never saved.
 - **Interrupted something?** Press Esc, then say what you want instead, or type `continue`.
 
 ## 5. Everyday workflows
@@ -229,7 +239,7 @@ llmcmd --once "summarize this project in 5 bullet points"
 | `/models` | List installed models |
 | `/copy`, `/copy all` | Copy the last answer, or everything |
 | `/select` | Toggle select mode |
-| `/clear` | New conversation |
+| `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
 | `/verbose` | Show full tool output and speed |

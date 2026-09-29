@@ -120,6 +120,9 @@ $> rename all *.jpeg files under assets/ to *.jpg
 $> the build fails, read the error and fix it
 ```
 
+> [!IMPORTANT]
+> **The conversation is not saved.** llmcmd keeps the chat context only while it's running. When you quit (Ctrl-D, `/exit` or closing the terminal) and start llmcmd again, the model starts from zero. It doesn't remember earlier questions, answers or what it did. `/clear` does the same reset inside a running session. Your **files** are of course kept, so the model can always read the results of earlier work again. Only your typed input history (↑/↓), the last model and your permission approvals carry over between runs.
+
 For a guided walkthrough of your first session, how to write good requests, and ready-made workflows, see **[docs/USAGE.md](docs/USAGE.md)**.
 
 More ways to start:
@@ -211,7 +214,7 @@ Type these in the input box:
 | `/tools` | List the tools the model can use |
 | `/perms` | Show the permissions you've approved for this project |
 | `/reset-perms` | Forget those approvals |
-| `/clear` | Start a fresh conversation |
+| `/clear` | Start a fresh conversation (the model forgets the current one) |
 | `/copy` | Copy the last reply to the clipboard |
 | `/copy all` | Copy the whole conversation |
 | `/select` | Toggle select mode (same as F2) |
@@ -309,7 +312,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
 
-Conversations themselves are **not** saved between sessions. Each start is a fresh conversation.
+**The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context, and nothing is written to disk.
 
 ## Troubleshooting
 

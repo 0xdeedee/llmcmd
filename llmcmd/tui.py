@@ -37,9 +37,10 @@ HELP = """\
 /select           toggle select mode (same as F2)
 /copy             copy the last reply to the clipboard
 /copy all         copy the whole conversation
-/clear            start a new conversation
+/clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
 /exit             quit (or Ctrl-D)
+The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
 Mouse-drag selects text anywhere in the chat; Ctrl-C copies it.
 F2 toggles select mode: the terminal's own mouse marking and Cmd-C work (PgUp/PgDn scroll).
 Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""

@@ -22,10 +22,11 @@ HELP = """Commands:
   /tools              list tools the model can use
   /perms              show remembered permissions
   /reset-perms        forget all remembered permissions
-  /clear              start a new conversation
+  /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
   /exit               quit (or Ctrl-D)
-Multi-line input: end a line with \\ to continue on the next line."""
+Multi-line input: end a line with \\ to continue on the next line.
+The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context."""
 
 
 def _setup_readline(root: Path) -> None:
@@ -253,6 +254,7 @@ def main(argv: list[str] | None = None) -> None:
   llmcmd --ctx 65536                      bigger context for large jobs
 
 in the chat:  /help commands · Esc interrupt · F2 select mode · Ctrl-D quit
+note:         the conversation is not saved; each new run starts with an empty context
 guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md""")
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
     p.add_argument("-m", "--model", default=os.environ.get("LLMCMD_MODEL"),
