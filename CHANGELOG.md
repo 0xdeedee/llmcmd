@@ -27,6 +27,7 @@ First public release.
 - **Mouse selection** of any chat line and Ctrl-C copy (uses `pbcopy` on macOS)
 - **Select mode** (F2, `/select` or `--no-mouse`), which hands the mouse back to the terminal for native marking and Cmd-C
 - **`/copy`** for the last reply and **`/copy all`** for the whole conversation
+- **A step-by-step user guide** (`docs/USAGE.md`) and usage examples in `llmcmd --help`
 - **Input history** that persists across sessions, and the last-used model preselected at startup
 
 [0.1.0]: https://github.com/0xDEEDEE/llmcmd/releases/tag/v0.1.0

@@ -31,6 +31,10 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - 🪶 **Tiny.** About 2,000 lines of Python, and Textual is the only dependency.
 
 <p align="center">
+  📖 <b>New here? Start with the <a href="docs/USAGE.md">step-by-step guide</a></b>. It goes from installing Ollama to your first session, with everyday workflows and tips.
+</p>
+
+<p align="center">
   <img src="https://raw.githubusercontent.com/0xDEEDEE/llmcmd/main/assets/permission.svg" alt="first-use permission dialog" width="680">
 </p>
 
@@ -115,6 +119,8 @@ $> add a unit test for parse_header() in src/protocol.c and run the tests
 $> rename all *.jpeg files under assets/ to *.jpg
 $> the build fails, read the error and fix it
 ```
+
+For a guided walkthrough of your first session, how to write good requests, and ready-made workflows, see **[docs/USAGE.md](docs/USAGE.md)**.
 
 More ways to start:
 
@@ -339,6 +345,7 @@ Install from your checkout with `pip install -e .`, so the command points at tha
 llmcmd/
 ├── pyproject.toml          package metadata, `llmcmd` command entry point
 ├── README.md · CHANGELOG.md · CONTRIBUTING.md · LICENSE
+├── docs/USAGE.md           step-by-step guide for new users
 ├── assets/                 screenshots used in this README
 ├── tests/                  pytest suite (runs against a fake Ollama, no GPU needed)
 └── llmcmd/

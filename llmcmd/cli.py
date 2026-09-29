@@ -243,7 +243,17 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
         prog="llmcmd",
-        description="Terminal AI assistant backed by a local Ollama model, with file and shell tools.")
+        description="Terminal AI assistant backed by a local Ollama model, with file and shell tools.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""examples:
+  llmcmd                                  pick a model, then chat about the current folder
+  llmcmd "explain how this project is structured"
+  llmcmd -r ~/devel/myproject -m qwen3:32b
+  llmcmd --once -y "list all TODOs by file" > todos.txt
+  llmcmd --ctx 65536                      bigger context for large jobs
+
+in the chat:  /help commands · Esc interrupt · F2 select mode · Ctrl-D quit
+guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md""")
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
     p.add_argument("-m", "--model", default=os.environ.get("LLMCMD_MODEL"),
                    help="Ollama model; skips the startup model picker (env LLMCMD_MODEL)")
