@@ -24,6 +24,7 @@ First public release.
   - huge outputs are trimmed
   - old rounds are replaced by a progress note
 - **Recovery of tool calls that models write as JSON text**, for Llama-style models
+- **Text tool mode**: an automatic fallback when the server can't do native tool calling for a model (Ollama's "does not support tools", or llama.cpp's "peg-native format" HTTP 500), remembered per model
 - **Mouse selection** of any chat line, copied automatically on mouse release (uses `pbcopy` on macOS); Ctrl-C copies too
 - **Select mode** (F2, `/select` or `--no-mouse`), which hands the mouse back to the terminal for native marking and Cmd-C
 - **`/copy`** for the last reply and **`/copy all`** for the whole conversation

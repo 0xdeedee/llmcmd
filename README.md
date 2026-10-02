@@ -193,6 +193,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--plain` | | off | Plain scrolling chat instead of the framed UI |
 | `--no-mouse` | | off | Start in select mode, so the terminal keeps the mouse (F2 toggles) |
 | `-y`, `--yes` | | off | Approve every action without asking |
+| `--text-tools` | | auto | Describe the tools in the prompt instead of using the server's native tool calling. llmcmd switches to this by itself when a model needs it. |
 | `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
@@ -246,6 +247,12 @@ Type these in the input box:
 Files are read and searched in full, with no size or result caps. Shell commands have no time limit by default, and Esc stops them.
 
 Some models write their tool calls as JSON text instead of using Ollama's tool-calling feature. llmcmd recognizes that and runs the tool anyway, and hides the raw JSON.
+
+**Text tool mode.** Some models can't use the server's native tool calling at all:
+- Ollama says the model "does not support tools".
+- The llama.cpp engine rejects the model's output with `HTTP 500 … does not match the expected peg-native format`. This happens with some community builds and quantizations.
+
+When that happens, llmcmd switches that model to *text tool mode* and retries the step. In this mode the tools are described in the prompt, the model answers with a small JSON object, and llmcmd runs it. The switch is remembered per model in `~/.llmcmd/config.json`, so later sessions start in the right mode. Use `--text-tools` to force it.
 
 ## Permissions and safety
 
@@ -314,7 +321,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 
 | File | What's in it |
 |---|---|
-| `~/.llmcmd/config.json` | Last model you picked |
+| `~/.llmcmd/config.json` | Last model you picked, and which models need text tool mode |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
 
@@ -333,6 +340,12 @@ Ollama is loading the model into memory, which can take a minute for large model
 
 **The model loops, forgets the task or gives up halfway**
 Raise the context: `--ctx 32768` or more. If that doesn't help, try another model. See [Choosing a model](#choosing-a-model).
+
+**"Ollama returned HTTP 500 … does not match the expected peg-native format"** or **"… does not support tools"**
+The model can't use the server's native tool calling. llmcmd detects this, switches the model to text tool mode and retries by itself; you'll see a yellow note in the chat. If a model still struggles, try an official build (for example `ollama pull qwen3:32b`) instead of a community quantization.
+
+**"Path … is outside the workspace root"**
+The model can only work inside the folder llmcmd was started in. To let it work on a parent folder, start it there: `llmcmd -r ~/devel`.
 
 **The model prints JSON instead of doing anything**
 The model doesn't support tool calling well. Switch to one from the list above.

@@ -51,6 +51,15 @@ class FakeOllama:
                 n = len(outer.requests)
                 outer.requests.append(req)
                 msg = outer.script(req, n)
+                if "_error" in msg:  # simulate an HTTP error from the server
+                    status, text = msg["_error"]
+                    body = json.dumps({"error": text}).encode()
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
                 chunks = []
                 text = msg.get("content", "")
                 for i in range(0, len(text), 7):  # stream text in small pieces

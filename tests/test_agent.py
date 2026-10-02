@@ -131,3 +131,44 @@ def test_abort_cuts_a_hanging_request(workspace):
         pass
     assert time.monotonic() - t0 < 5
     srv.close()
+
+
+def test_falls_back_to_text_tools_when_server_rejects_native_calls(fake_ollama, workspace):
+    """llama.cpp returns HTTP 500 'peg-native format' for some models when `tools` is sent."""
+    def script(req, n):
+        if "tools" in req:
+            return {"_error": (500, "llama-server chat error: map[code:500 message:The model produced output "
+                                    "that does not match the expected peg-native format type:server_error]")}
+        # text tool mode: tools are described in the system prompt, results come back as user messages
+        assert "How to call tools" in req["messages"][0]["content"]
+        assert "search_text(" in req["messages"][0]["content"]
+        last = req["messages"][-1]
+        if last["content"] == "find the TODOs":
+            return {"content": 'Let me look.\n{"name": "search_text", "arguments": {"query": "TODO"}}'}
+        if last["content"].startswith("Tool result (search_text)"):
+            assert "src/main.c:2" in last["content"]
+            assert req["messages"][-2]["role"] == "assistant" and '"search_text"' in req["messages"][-2]["content"]
+            return {"content": '{"name": "write_file", "arguments": {"path": "TODO.md", "content": "- blink\\n"}}'}
+        return {"content": "Wrote TODO.md with 1 item."}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    remembered = []
+    agent.on_text_tools = remembered.append
+    assert agent.ask("find the TODOs") == "Wrote TODO.md with 1 item."
+    assert (workspace / "TODO.md").read_text() == "- blink\n"
+    assert remembered == ["qwen3:32b"] and agent.text_tools
+    assert any("text tool mode" in e[1] for e in sink.events if e[0] == "notice")
+    assert "tools" in server.requests[0] and all("tools" not in r for r in server.requests[1:])
+    # roles sent in text mode are only system/user/assistant
+    assert {m["role"] for r in server.requests[1:] for m in r["messages"]} <= {"system", "user", "assistant"}
+
+
+def test_other_server_errors_are_not_swallowed(fake_ollama, workspace):
+    import pytest
+    from llmcmd.ollama_client import OllamaError
+    server = fake_ollama(lambda req, n: {"_error": (500, "out of memory")})
+    agent, sink = make_agent(server.url, workspace)
+    with pytest.raises(OllamaError, match="out of memory"):
+        agent.ask("hi")
+    assert not agent.text_tools

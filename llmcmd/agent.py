@@ -10,7 +10,7 @@ import threading
 from datetime import date
 
 from . import ui
-from .ollama_client import OllamaClient
+from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
 from .tools import Tool, ToolError, Workspace, build_tools, call_tool, command_program
 
@@ -112,6 +112,35 @@ def _looks_like_json_call(text: str) -> bool | None:
     return False
 
 
+TEXT_TOOLS_PROMPT = """
+# How to call tools
+
+To use a tool, reply with ONLY one JSON object and nothing else, in exactly this form:
+{{"name": "<tool name>", "arguments": {{<argument name>: <value>, ...}}}}
+
+Rules:
+- One tool call per reply. No text before or after the JSON, no code fences.
+- You will get the result in the next message, starting with "Tool result". Then continue with the next step.
+- When the whole task is finished, answer in plain text without any JSON.
+
+Available tools (arguments marked * are required):
+{tools}
+"""
+
+# Signs that the server couldn't handle native tool calling for this model: Ollama's
+# "does not support tools", or llama.cpp rejecting the model's output against its
+# strict tool-call grammar ("...does not match the expected peg-native format").
+_TOOL_FORMAT_ERRORS = (
+    "does not support tools", "peg-native", "expected peg", "does not match the expected",
+    "failed to parse tool", "error parsing tool", "tool call parse", "invalid tool call",
+)
+
+
+def is_tool_format_error(err: Exception) -> bool:
+    msg = str(err).lower()
+    return any(s in msg for s in _TOOL_FORMAT_ERRORS)
+
+
 class Cancelled(KeyboardInterrupt):
     """Raised inside the streaming callback when the user interrupts."""
 
@@ -132,6 +161,12 @@ class Agent:
         self.sink = sink or ui.ConsoleSink()
         self.cancel = threading.Event()
         ws.cancel = self.cancel  # Esc also kills a running shell command
+        # Models that need "text tool mode": tools described in the prompt, calls parsed from
+        # the reply, instead of the server's native tool calling. Filled automatically when
+        # the server rejects native tool calls; `on_text_tools` lets the UI persist it.
+        self.text_tool_models: set[str] = set()
+        self.force_text_tools = False
+        self.on_text_tools = None  # callable(model) or None
         self.reset()
 
     def reset(self) -> None:
@@ -206,6 +241,49 @@ class Agent:
         except OSError as e:
             out.tool_fail(str(e))
             return f"Error: {e}"
+
+    # ------------------------------------------------------------------ text tool mode
+    @property
+    def text_tools(self) -> bool:
+        return self.force_text_tools or self.model in self.text_tool_models
+
+    def _tools_as_text(self) -> str:
+        lines = []
+        for t in self.tools.values():
+            props = t.parameters.get("properties", {})
+            req = set(t.parameters.get("required", []))
+            args = ", ".join(f"{k}{'*' if k in req else ''}: {v.get('type', 'string')}" for k, v in props.items())
+            lines.append(f"- {t.name}({args}) - {t.description}")
+        return "\n".join(lines)
+
+    def _text_mode_messages(self) -> list[dict]:
+        """The conversation re-written for a model without native tool calling: tool
+        definitions go into the system prompt, the assistant's calls become JSON text,
+        and tool results become user messages."""
+        out: list[dict] = []
+        for i, m in enumerate(self.messages):
+            role = m["role"]
+            if i == 0:
+                out.append({"role": "system",
+                            "content": m["content"] + TEXT_TOOLS_PROMPT.format(tools=self._tools_as_text())})
+            elif role == "assistant" and m.get("tool_calls"):
+                calls = "\n".join(
+                    json.dumps({"name": tc["function"]["name"],
+                                "arguments": _parse_args(tc["function"].get("arguments"))}, ensure_ascii=False)
+                    for tc in m["tool_calls"])
+                text = (m.get("content") or "").strip()
+                out.append({"role": "assistant", "content": (text + "\n" if text else "") + calls})
+            elif role == "tool":
+                text = f"Tool result ({m.get('tool_name', 'tool')}):\n{m.get('content', '')}"
+                if out and out[-1]["role"] == "user" and out[-1].get("_tool"):
+                    out[-1]["content"] += "\n\n" + text      # several results of one round
+                else:
+                    out.append({"role": "user", "content": text, "_tool": True})
+            else:
+                out.append({"role": role, "content": m.get("content", "")})
+        for m in out:
+            m.pop("_tool", None)
+        return out
 
     # ------------------------------------------------------------------ context management
     # Ollama silently drops the *oldest* tokens (including the system prompt and the
@@ -340,8 +418,26 @@ class Agent:
 
             out.thinking_start()
             try:
-                reply = self.client.chat(self.model, self.messages, tools=[t.schema() for t in self.tools.values()],
-                                         options=self.options, on_token=on_token)
+                if self.text_tools:
+                    reply = self.client.chat(self.model, self._text_mode_messages(), tools=None,
+                                             options=self.options, on_token=on_token)
+                else:
+                    reply = self.client.chat(self.model, self.messages,
+                                             tools=[t.schema() for t in self.tools.values()],
+                                             options=self.options, on_token=on_token)
+            except OllamaError as e:
+                if self.text_tools or not is_tool_format_error(e):
+                    raise
+                # The server couldn't do native tool calling with this model. Switch this
+                # model to text tool mode and retry the same step.
+                if st["mode"] == "print":
+                    out.reply_end()
+                self.text_tool_models.add(self.model)
+                if self.on_text_tools:
+                    self.on_text_tools(self.model)
+                out.notice(f"[{self.model} can't use the server's native tool calling "
+                           f"({ui.short(str(e), 110)}). Switching to text tool mode and retrying.]", "warn")
+                continue
             except KeyboardInterrupt:
                 if st["mode"] == "print":
                     out.reply_end()
@@ -352,13 +448,15 @@ class Agent:
                 out.thinking_stop()
             stats = reply.pop("_stats", {})
             calls = reply.get("tool_calls") or []
-            if not calls and st["mode"] != "print" and reply.get("content"):
+            # Tool calls written as text: accepted when the reply starts like JSON, or
+            # anywhere in the reply for models running in text tool mode.
+            if not calls and reply.get("content") and (st["mode"] != "print" or self.text_tools):
                 calls = _tool_calls_from_text(reply["content"], self.tools)
                 if calls:
                     if self.verbose:
                         out.notice("[tool call parsed from text]", "dim")
                     reply = {"role": "assistant", "content": "", "tool_calls": calls}
-                elif st["buf"].strip():
+                elif st["mode"] != "print" and st["buf"].strip():
                     out.reply_start(self.model)  # held text that wasn't a call
                     out.reply_token(st["buf"].strip())
                     st["mode"] = "print"

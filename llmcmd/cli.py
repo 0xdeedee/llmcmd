@@ -268,6 +268,9 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("--plain", action="store_true", help="plain scrolling chat instead of the full-screen framed UI")
     p.add_argument("--no-mouse", action="store_true",
                    help="start in select mode: the terminal keeps the mouse, so its own marking/copy works (F2 toggles)")
+    p.add_argument("--text-tools", action="store_true",
+                   help="describe tools in the prompt instead of using the server's native tool calling "
+                        "(llmcmd switches to this by itself when a model needs it)")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve every action (no prompts)")
     p.add_argument("--ctx", type=int, default=int(os.environ.get("LLMCMD_CTX", "16384")),
                    help="context window passed to Ollama as num_ctx (default 16384)")
@@ -301,6 +304,11 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     perms = Permissions(ws.root, auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=args.verbose)
+
+    # models known to need text tool mode (remembered from earlier sessions)
+    agent.text_tool_models = set(_load_config().get("text_tool_models", []))
+    agent.force_text_tools = args.text_tools
+    agent.on_text_tools = lambda m: _save_config(text_tool_models=sorted(agent.text_tool_models))
 
     first = " ".join(args.prompt).strip() or None
     if use_tui:
