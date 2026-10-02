@@ -24,7 +24,7 @@ First public release.
   - huge outputs are trimmed
   - old rounds are replaced by a progress note
 - **Recovery of tool calls that models write as JSON text**, for Llama-style models
-- **Mouse selection** of any chat line and Ctrl-C copy (uses `pbcopy` on macOS)
+- **Mouse selection** of any chat line, copied automatically on mouse release (uses `pbcopy` on macOS); Ctrl-C copies too
 - **Select mode** (F2, `/select` or `--no-mouse`), which hands the mouse back to the terminal for native marking and Cmd-C
 - **`/copy`** for the last reply and **`/copy all`** for the whole conversation
 - **A step-by-step user guide** (`docs/USAGE.md`) and usage examples in `llmcmd --help`

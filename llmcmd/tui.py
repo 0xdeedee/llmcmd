@@ -7,6 +7,7 @@ pop-up dialogs. The agent runs in a worker thread and reports through TuiSink.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import threading
@@ -41,7 +42,7 @@ HELP = """\
 /verbose          toggle full tool output and token speed
 /exit             quit (or Ctrl-D)
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
-Mouse-drag selects text anywhere in the chat; Ctrl-C copies it.
+Mouse-drag marks text anywhere in the chat and copies it when you release the button (paste with Cmd-V).
 F2 toggles select mode: the terminal's own mouse marking and Cmd-C work (PgUp/PgDn scroll).
 Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""
 
@@ -362,6 +363,7 @@ class LlmcmdApp(App):
         super().__init__()
         self.select_mode = False          # True = mouse released to the terminal (native selection)
         self._start_in_select = select_mode
+        self._last_copied = ""            # last auto-copied selection (avoids copying twice)
         self.transcript: list[str] = []   # plain-text copy of the chat, for /copy
         self.last_reply = ""
         self.agent = agent
@@ -650,9 +652,32 @@ class LlmcmdApp(App):
         self.copy_to_clipboard(text)
         if sys.platform == "darwin":
             try:
-                subprocess.run(["pbcopy"], input=text.encode(), timeout=2, check=False)
+                # force UTF-8 so pbcopy doesn't mangle ▸ ✓ and other non-ASCII characters
+                subprocess.run(["pbcopy"], input=text.encode("utf-8"), timeout=2, check=False,
+                               env={**os.environ, "LC_CTYPE": "UTF-8", "LANG": "en_US.UTF-8"})
             except (OSError, subprocess.SubprocessError):
                 pass
+
+    # Copy-on-select: the highlight is drawn by llmcmd, not by the terminal, so the
+    # terminal's own Copy menu / Cmd-C can't see it. Copy as soon as the mouse is released.
+    def on_mouse_up(self, event: events.MouseUp) -> None:
+        if not self.select_mode:
+            self.set_timer(0.05, self._auto_copy_selection)
+
+    def _auto_copy_selection(self) -> None:
+        text = self.screen.get_selected_text() or ""
+        focused = self.focused
+        if not text and isinstance(focused, TextArea):
+            text = focused.selected_text or ""
+        if not text.strip():
+            self._last_copied = ""
+            return
+        if text == self._last_copied:
+            return
+        self._last_copied = text
+        self._copy(text)
+        lines = text.count("\n") + 1
+        self.notify(f"Copied {lines} line{'s' if lines != 1 else ''}. Paste with Cmd-V.", timeout=2)
 
     def action_copy_or_interrupt(self) -> None:
         focused = self.focused
@@ -664,6 +689,7 @@ class LlmcmdApp(App):
         if text:
             self._copy(text)
             self.screen.clear_selection()
+            self._last_copied = ""
             lines = text.count("\n") + 1
             self.notify(f"Copied {lines} line{'s' if lines != 1 else ''}.", timeout=1.5)
             return

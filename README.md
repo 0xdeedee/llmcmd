@@ -164,8 +164,8 @@ Permission questions and the model picker open as pop-up dialogs.
 | **`\` then Enter** | Start a new line in the input instead of sending |
 | **↑ / ↓** | Move through wrapped lines. At the top or bottom line, step through previous inputs, including ones from earlier sessions. |
 | **Esc** | Interrupt the model right away, even while Ollama is still loading the model. Also stops a running shell command. |
-| **Ctrl-C** | Copy the selected text. With nothing selected, it works like Esc. |
-| **Mouse drag** | Select text anywhere in the chat |
+| **Mouse drag** | Mark text anywhere in the chat. It's **copied automatically** when you release the button; paste with Cmd-V. |
+| **Ctrl-C** | Copy the marked text again and clear the highlight. With nothing marked, it works like Esc. |
 | **F2** (Fn+F2 on Mac keyboards) or `/select` | **Select mode**: hands the mouse back to your terminal, so its own drag-marking and **Cmd-C** work as usual. Wheel, ↑/↓ and PgUp/PgDn scroll the chat. Press F2 again to return. |
 | **PgUp / PgDn**, mouse wheel | Scroll the chat |
 | **Ctrl-D** | Quit |
@@ -173,7 +173,7 @@ Permission questions and the model picker open as pop-up dialogs.
 Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as iTerm2.
 
 **Three ways to copy text:**
-1. Drag inside llmcmd, then press Ctrl-C.
+1. Drag inside llmcmd. The marked text is copied as soon as you release the mouse, and a "Copied N lines" message confirms it. Just paste with Cmd-V.
 2. Press F2 for select mode, then mark with the mouse as usual and press Cmd-C. Start with `--no-mouse` to always begin in this mode.
 3. `/copy` copies the last reply, and `/copy all` copies the whole conversation. No mouse needed.
 
@@ -337,7 +337,10 @@ Raise the context: `--ctx 32768` or more. If that doesn't help, try another mode
 **The model prints JSON instead of doing anything**
 The model doesn't support tool calling well. Switch to one from the list above.
 
-**Marking text with the mouse doesn't work**
+**I marked text, but the terminal's Copy menu (or Cmd-C) is greyed out**
+That's expected. The highlight is drawn by llmcmd, not by the terminal, so the terminal doesn't know anything is selected. You don't need its Copy command: llmcmd already copied the text when you released the mouse, so just paste with Cmd-V.
+
+**I want my terminal's own marking instead**
 Full-screen apps capture the mouse, so your terminal's own marking is blocked by default. You can:
 - press **F2** (or type `/select`) to switch to select mode, where marking and Cmd-C work as usual, then press F2 again to get the mouse back
 - start with `llmcmd --no-mouse` to always begin in select mode
