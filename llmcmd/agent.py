@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import platform
 import re
 import itertools
 import threading
@@ -181,7 +180,8 @@ class Agent:
         self.messages: list[dict] = [{
             "role": "system",
             "content": SYSTEM_PROMPT.format(
-                root=self.ws.root, os=f"{platform.system()} {platform.machine()}",
+                root=self.ws.root if not self.ws.is_remote else f"{self.ws.root} (on remote host {self.ws.fs.label})",
+                os=self.ws.fs.os_name(),
                 today=date.today().isoformat(), listing=listing),
         }]
 

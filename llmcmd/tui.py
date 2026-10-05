@@ -47,14 +47,6 @@ F2 toggles select mode: the terminal's own mouse marking and Cmd-C work (PgUp/Pg
 Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""
 
 
-def _short_path(p: Path, limit: int = 40) -> str:
-    try:
-        s = "~/" + p.relative_to(Path.home()).as_posix()
-    except ValueError:
-        s = str(p)
-    return s if len(s) <= limit else "…" + s[-(limit - 1):]
-
-
 LOGO = [
     "╻  ╻  ┏┳┓┏━╸┏┳┓╺┳┓",
     "┃  ┃  ┃┃┃┃  ┃┃┃ ┃┃",
@@ -397,7 +389,7 @@ class LlmcmdApp(App):
         if self._start_in_select:
             self.call_after_refresh(self.action_toggle_select_mode)
         self._set_status()
-        self.add_line(_welcome(__version__, _short_path(self.agent.ws.root, 60)), "banner")
+        self.add_line(_welcome(__version__, self.agent.ws.display(60)), "banner")
         if self.agent.model:
             self._become_ready()
         else:
@@ -416,7 +408,7 @@ class LlmcmdApp(App):
     def _set_status(self, status: str | None = None) -> None:
         frame = self.query_one("#frame")
         model = self.agent.model or "no model"
-        frame.border_title = f" llmcmd ── {model} ── {_short_path(self.agent.ws.root)} "
+        frame.border_title = f" llmcmd ── {model} ── {self.agent.ws.display()} "
         if self.select_mode:
             frame.border_subtitle = (f" {status or 'ready'} · SELECT MODE: drag to mark, Cmd-C copies"
                                      f" · PgUp/PgDn scroll · F2 back ")

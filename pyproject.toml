@@ -5,16 +5,19 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "llmcmd"
 dynamic = ["version"]
-description = "A local AI coding agent for your terminal: chat with an Ollama model that reads, writes and searches your files and runs commands."
+description = "A local AI coding agent for your terminal: chat with an Ollama model that reads, writes and searches your files and runs commands, on this machine or on remote hosts over SSH."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "0xDEEDEE" }]
 requires-python = ">=3.10"
-dependencies = ["textual>=1.0"]
+dependencies = [
+    "textual>=1.0",
+    "tomli>=2; python_version < '3.11'",   # hosts file parser (built into Python 3.11+)
+]
 keywords = [
     "ollama", "llm", "ai", "agent", "coding-assistant", "cli", "tui",
-    "terminal", "local-llm", "tool-calling", "copilot",
+    "terminal", "local-llm", "tool-calling", "copilot", "ssh", "remote",
 ]
 classifiers = [
     "Development Status :: 4 - Beta",
@@ -42,7 +45,8 @@ Issues = "https://github.com/0xDEEDEE/llmcmd/issues"
 Changelog = "https://github.com/0xDEEDEE/llmcmd/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "pytest-asyncio>=0.23", "build", "twine"]
+ssh = ["paramiko>=3.4"]   # work on remote machines: llmcmd --remote NAME
+dev = ["pytest>=7", "pytest-asyncio>=0.23", "paramiko>=3.4", "build", "twine"]
 
 [project.scripts]
 llmcmd = "llmcmd.cli:main"

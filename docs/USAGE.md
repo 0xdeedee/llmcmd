@@ -11,7 +11,8 @@ This guide takes you from nothing installed to having a local AI agent work on y
 - [7. Copying text out of llmcmd](#7-copying-text-out-of-llmcmd)
 - [8. Big jobs](#8-big-jobs)
 - [9. Scripting with llmcmd](#9-scripting-with-llmcmd)
-- [10. Cheat sheet](#10-cheat-sheet)
+- [10. Working on remote hosts](#10-working-on-remote-hosts)
+- [11. Cheat sheet](#11-cheat-sheet)
 
 ---
 
@@ -215,7 +216,71 @@ export LLMCMD_CTX=32768
 llmcmd --once "summarize this project in 5 bullet points"
 ```
 
-## 10. Cheat sheet
+## 10. Working on remote hosts
+
+llmcmd can work on **another machine over SSH**, and it can use an **Ollama server on another machine**. Both are set up in one file.
+
+**① Create the hosts file**
+
+```bash
+pipx install 'llmcmd[ssh]'     # once: adds SSH support
+llmcmd --init-config           # creates ~/.llmcmd/hosts.toml with commented examples
+```
+
+**② Fill it in.** Open `~/.llmcmd/hosts.toml` in an editor:
+
+```toml
+# A machine to work on (files and commands run there)
+[hosts.buildbox]
+ip       = "192.168.1.50"
+port     = 22
+username = "myuser"
+password = "..."
+root     = "/home/myuser/project"
+
+# A machine that runs the model
+[servers.gpubox]
+ip   = "192.168.1.60"
+port = 11434
+# username = "myuser"     # only if a login is set up in front of Ollama
+# password = "..."
+```
+
+Check it with `llmcmd --list-hosts`. Passwords are never printed.
+
+**③ Use it**
+
+```bash
+llmcmd --remote buildbox                # work on buildbox, model on this machine
+llmcmd --server gpubox                  # work here, model on gpubox
+llmcmd --remote buildbox --server gpubox
+```
+
+The first time you connect to a machine, llmcmd shows its key fingerprint and asks **"Trust this host and remember it?"**. Answer `y` if it's your machine. After that, everything works as described in the rest of this guide. The title bar shows `myuser@192.168.1.50:/home/myuser/project`, so you always know where the model is working.
+
+**What's the same on a remote host**
+- The eleven tools.
+- The permission prompts.
+- The folder sandbox.
+- Esc to stop.
+
+**What's different**
+- Commands run on that machine, with that machine's tools and files. "Run the tests" runs them *there*.
+- The remote machine needs nothing installed besides its SSH server.
+- A dropped connection is re-established automatically on the next step.
+
+> 🔐 **Passwords.** The hosts file holds passwords in plain text, so llmcmd keeps it private (mode 600). Where you can, use a key or an environment variable instead:
+> ```toml
+> key_file     = "~/.ssh/id_ed25519"
+> password_env = "BUILDBOX_PASSWORD"
+> ```
+> If you leave all three out, llmcmd asks for the password when it starts.
+
+> ℹ️ **Ollama has no login of its own.** `username` and `password` in a `[servers.…]` entry are for an Ollama placed behind a reverse proxy that asks for one. On the server machine, Ollama must listen on the network: start it with `OLLAMA_HOST=0.0.0.0:11434 ollama serve`.
+
+More detail, including host keys, `--config` and defaults, is in the README under [Remote hosts](../README.md#remote-hosts).
+
+## 11. Cheat sheet
 
 **Keys**
 
@@ -253,6 +318,8 @@ llmcmd --once "summarize this project in 5 bullet points"
 | `-m MODEL` | Use this model, without asking |
 | `-r DIR` | Work on another folder |
 | `--ctx N` | Context size (bigger is better for big jobs) |
+| `--remote NAME` | Work on a machine from the hosts file, over SSH |
+| `--server NAME` | Use an Ollama server from the hosts file |
 | `--once` | Answer and exit |
 | `-y` | Don't ask for permissions |
 | `--no-mouse` | Start in select mode |

@@ -20,7 +20,8 @@
 
 llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without the cloud. You chat with a model running on your own machine, and it works on your project for you. It explores the code, reads and searches files, writes and edits them, and runs your builds, tests and git commands, one tool after another, until the job is done.
 
-- 🔒 **Fully local.** Your code, prompts and commands never leave your computer. No API keys, no accounts, no telemetry.
+- 🔒 **Fully local.** Your code, prompts and commands stay on machines you control. No API keys, no accounts, no telemetry.
+- 🌐 **Works on remote hosts too.** Point it at another machine over SSH and the agent works there; or use an Ollama server elsewhere on your network. One small config file holds the addresses and logins.
 - 🛠️ **Real agent, real tools.** Eleven built-in tools for files, search and shell, driven by Ollama's native tool calling.
 - ♾️ **Built for big jobs.** There's no step limit, and automatic context management lets a model work through hundreds of files without losing track of the task.
 - 🖥️ **A beautiful terminal UI.**
@@ -29,7 +30,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
   - copyable text everywhere
   - a `--plain` mode for classic terminals and scripts
 - 🛡️ **Safe by default.** The model is confined to the project folder, and changes need your OK the first time. Esc stops everything instantly, even a running shell command.
-- 🪶 **Tiny.** About 2,000 lines of Python, and Textual is the only dependency.
+- 🪶 **Small.** About 3,000 lines of Python. Textual is the only required dependency; SSH support adds paramiko.
 
 <p align="center">
   ⭐ <b>If llmcmd saves you time, <a href="https://github.com/0xDEEDEE/llmcmd">give it a star on GitHub</a></b>. It's the easiest way to help other local-LLM fans find it.
@@ -57,6 +58,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Permissions and safety](#permissions-and-safety)
 - [Big tasks and the context window](#big-tasks-and-the-context-window)
 - [Choosing a model](#choosing-a-model)
+- [Remote hosts](#remote-hosts)
 - [Running several instances](#running-several-instances)
 - [Files llmcmd creates](#files-llmcmd-creates)
 - [Troubleshooting](#troubleshooting)
@@ -73,6 +75,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - **Python 3.10 or newer**
 - **Ollama**, running locally or on another machine you can reach, with at least one model pulled
 - **Textual**, which is installed automatically. It draws the full-screen interface. Without it, llmcmd falls back to a plain scrolling chat.
+- **paramiko**, only if you want to work on remote machines over SSH. Install it with the `ssh` extra, shown below.
 
 ## Installation
 
@@ -86,6 +89,12 @@ Or with pip:
 
 ```bash
 pip install llmcmd
+```
+
+To work on remote machines over SSH, add the `ssh` extra:
+
+```bash
+pipx install 'llmcmd[ssh]'     # or: pip install 'llmcmd[ssh]'
 ```
 
 Or the latest version from GitHub:
@@ -137,6 +146,8 @@ More ways to start:
 llmcmd "scan this folder"             # send a first message right away, then keep chatting
 llmcmd -m qwen3:32b                   # skip the model list
 llmcmd -r ~/devel/other-project       # work on another folder
+llmcmd --remote buildbox              # work on another machine over SSH (see Remote hosts)
+llmcmd --server gpubox                # use the Ollama on another machine
 llmcmd --once "count lines per file"  # answer once and exit (good for scripts)
 llmcmd --plain                        # plain scrolling chat, no frame
 ```
@@ -190,6 +201,11 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `-r`, `--root DIR` | | current folder | Project folder the model works in |
 | `--host URL` | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama is running |
 | `-1`, `--once` | | off | Answer the prompt and exit |
+| `--remote NAME` | | none | Work on the machine `[hosts.NAME]` from the hosts file, over SSH |
+| `--server NAME` | | none | Use the Ollama server `[servers.NAME]` from the hosts file |
+| `--config FILE` | | `~/.llmcmd/hosts.toml` | Hosts file to read |
+| `--init-config` | | | Create a commented hosts file to fill in, then exit |
+| `--list-hosts` | | | List the entries of the hosts file, then exit |
 | `--plain` | | off | Plain scrolling chat instead of the framed UI |
 | `--no-mouse` | | off | Start in select mode, so the terminal keeps the mouse (F2 toggles) |
 | `-y`, `--yes` | | off | Approve every action without asking |
@@ -306,6 +322,97 @@ Use a model that supports **tool calling** in Ollama. Good choices:
 
 Small models (under ~7B) often struggle with multi-step tool use.
 
+## Remote hosts
+
+llmcmd doesn't have to do everything on one machine. Two things can each be local or remote, in any combination:
+
+| | Where it can be | Option |
+|---|---|---|
+| **The files and commands** the model works on | this machine (default), or **another machine over SSH** | `--remote NAME` |
+| **The Ollama server** that runs the model | this machine (default), or **another machine on the network** | `--server NAME` |
+
+Typical setups:
+
+```bash
+llmcmd --remote buildbox                  # model on your laptop, work happens on the build machine
+llmcmd --server gpubox                    # work on your laptop, model runs on the GPU machine
+llmcmd --remote pi --server gpubox        # fix code on a Raspberry Pi using the big machine's model
+```
+
+### The hosts file
+
+Both kinds of machine are described in one file, `~/.llmcmd/hosts.toml`. Create a commented template with:
+
+```bash
+llmcmd --init-config          # writes ~/.llmcmd/hosts.toml, readable only by you
+llmcmd --list-hosts           # shows what is defined (never prints passwords)
+```
+
+```toml
+# Machines to WORK ON, over SSH
+[hosts.buildbox]
+ip       = "192.168.1.50"
+port     = 22                       # default 22
+username = "myuser"
+password = "..."
+root     = "/home/myuser/project"   # folder the model may work in (default: home folder)
+
+# OLLAMA SERVERS, where the model runs
+[servers.gpubox]
+ip       = "192.168.1.60"
+port     = 11434                    # default 11434
+username = "myuser"                 # only if the server sits behind a login (see below)
+password = "..."
+# https = true
+# model = "qwen3:32b"               # skip the model list on this server
+# ctx   = 32768
+
+# optional: use these when --remote / --server are not given
+# [defaults]
+# server = "gpubox"
+```
+
+A complete example is in [`hosts.example.toml`](hosts.example.toml). Use `--config FILE` to read a different file.
+
+### Working on a remote machine (`--remote`)
+
+With `--remote NAME`, every tool runs **on that machine**: the model lists, reads, searches, writes and edits files there, and `run_command` executes there. Nothing needs to be installed on the remote side except an SSH server (with SFTP, which is on by default) and a POSIX shell. Linux, macOS, BSD and Raspberry Pi OS all work.
+
+- **Same safety rules.** The model is confined to the `root` folder of that host, symlinks included. Permission prompts work as usual; approvals for a remote host are stored on *your* machine in `~/.llmcmd/remotes/`.
+- **`-r DIR`** overrides the `root` from the file for one run: `llmcmd --remote buildbox -r /srv/other`.
+- **Esc** stops a running remote command and kills its child processes on the host.
+- **Dropped connections** are re-established automatically on the next action.
+- The title bar shows where you are: `llmcmd ── qwen3:32b ── myuser@192.168.1.50:/home/myuser/project`.
+
+**Logging in.** `password` in the file is the simplest way. Safer alternatives, per host:
+
+```toml
+password_env = "BUILDBOX_PASSWORD"    # take the password from an environment variable
+key_file     = "~/.ssh/id_ed25519"    # use an SSH key (add passphrase = "..." if it has one)
+```
+
+With none of these, llmcmd tries your SSH agent and default keys, then asks for the password (hidden input) each time.
+
+**Host keys.** The first time you connect, llmcmd shows the machine's key fingerprint and asks whether to trust it, like `ssh` does. Accepted keys are remembered in `~/.llmcmd/known_hosts`, and hosts already in `~/.ssh/known_hosts` are trusted. If a known host's key ever *changes*, llmcmd refuses to connect and does not send your password. `trust_new_host = true` skips the first-time question, for scripts.
+
+### Using a remote Ollama server (`--server`)
+
+`--server NAME` gets the model list and all answers from `http://ip:port` of that entry. On that machine, Ollama must listen on the network, not only on localhost. Start it with the line below; with the Mac app, run `launchctl setenv OLLAMA_HOST 0.0.0.0:11434` and restart the app.
+
+```bash
+OLLAMA_HOST=0.0.0.0:11434 ollama serve
+```
+
+**About username and password.** Ollama itself has no login: anyone who can reach the port can use it. `username` and `password` are for servers placed behind a reverse proxy (nginx, Caddy, …) that asks for HTTP Basic authentication. That's the usual way to protect an Ollama server. llmcmd then logs in on every request. Set `https = true` when the proxy offers TLS; otherwise the password crosses the network unencrypted, and llmcmd warns you about it. On a trusted home network without a proxy, leave both out.
+
+### Keeping the hosts file safe
+
+The file can contain passwords in plain text, so:
+
+- llmcmd creates it with mode `600` (only you can read it), and tightens it automatically if it finds it readable by others.
+- Prefer `key_file` or `password_env` over `password` where you can.
+- Never commit it to a repository.
+
 ## Running several instances
 
 You can run llmcmd in several terminals at the same time against the same Ollama:
@@ -324,6 +431,9 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 | `~/.llmcmd/config.json` | Last model you picked, and which models need text tool mode |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
+| `~/.llmcmd/hosts.toml` | Remote machines and Ollama servers, including their logins. You create it; llmcmd keeps it at mode 600. |
+| `~/.llmcmd/known_hosts` | Keys of remote machines you chose to trust |
+| `~/.llmcmd/remotes/<host>/permissions.json` | Permissions you approved for a remote workspace (kept on your machine) |
 
 **The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context, and nothing is written to disk.
 
@@ -343,6 +453,15 @@ Raise the context: `--ctx 32768` or more. If that doesn't help, try another mode
 
 **"Ollama returned HTTP 500 … does not match the expected peg-native format"** or **"… does not support tools"**
 The model can't use the server's native tool calling. llmcmd detects this, switches the model to text tool mode and retries by itself; you'll see a yellow note in the chat. If a model still struggles, try an official build (for example `ollama pull qwen3:32b`) instead of a community quantization.
+
+**"Login to user@host failed"** / **"Cannot reach host"** (with `--remote`)
+Check the entry with `llmcmd --list-hosts`, and try the same login by hand: `ssh -p PORT user@host`. If plain `ssh` works with a key but llmcmd fails, set `key_file` in the entry.
+
+**"The host key … has CHANGED"**
+The machine at that address is not the one you trusted before. If you reinstalled it yourself, remove its line from `~/.llmcmd/known_hosts` (or `~/.ssh/known_hosts`) and connect again. If not, don't connect.
+
+**"The server … refused the login (HTTP 401)"** (with `--server`)
+The reverse proxy in front of Ollama wants a username and password, or the ones in `[servers.NAME]` are wrong.
 
 **"Path … is outside the workspace root"**
 The model can only work inside the folder llmcmd was started in. To let it work on a parent folder, start it there: `llmcmd -r ~/devel`.
@@ -372,7 +491,8 @@ llmcmd/
 ├── README.md · CHANGELOG.md · CONTRIBUTING.md · LICENSE
 ├── docs/USAGE.md           step-by-step guide for new users
 ├── assets/                 screenshots used in this README
-├── tests/                  pytest suite (runs against a fake Ollama, no GPU needed)
+├── hosts.example.toml      example hosts file (remote machines and Ollama servers)
+├── tests/                  pytest suite (fake Ollama and in-process SSH server; no GPU or second machine needed)
 └── llmcmd/
     ├── __main__.py         `python -m llmcmd`
     ├── cli.py              options, model picker, plain-mode chat, slash commands
@@ -380,11 +500,14 @@ llmcmd/
     ├── agent.py            the loop: send chat → run tool calls → repeat; context management
     ├── ollama_client.py    streaming client for Ollama's /api/chat, with instant abort
     ├── tools.py            file and shell tools, confined to the project folder
+    ├── fs.py               filesystem backends: the tools' view of "the disk" (local)
+    ├── remote.py           the SSH backend: SFTP files, remote commands, host keys, reconnect
+    ├── config.py           the hosts file: remote machines and Ollama servers
     ├── permissions.py      first-use permission prompts, saved per project
     └── ui.py               terminal colors, spinner, and the output interface both UIs share
 ```
 
-How the parts fit together: `cli.py` starts either the framed UI (`tui.py`) or the plain chat. Both drive the same `Agent`. The agent sends the conversation and the tool definitions to Ollama. When the model asks for a tool, the agent checks permissions, runs the tool from `tools.py`, adds the result to the conversation, and asks the model again. The loop continues until the model replies without asking for a tool.
+How the parts fit together: `cli.py` starts either the framed UI (`tui.py`) or the plain chat. Both drive the same `Agent`. The agent sends the conversation and the tool definitions to Ollama. When the model asks for a tool, the agent checks permissions, runs the tool from `tools.py`, adds the result to the conversation, and asks the model again. The tools never touch the disk directly: they go through a filesystem backend from `fs.py` (local) or `remote.py` (SSH), which is why the same tools and the same sandbox work on a remote host. The loop continues until the model replies without asking for a tool.
 
 ## Extending llmcmd
 

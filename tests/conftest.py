@@ -28,6 +28,8 @@ class FakeOllama:
     def __init__(self, script: Callable[[dict, int], dict]) -> None:
         self.script = script
         self.requests: list[dict] = []
+        self.auth_headers: list[str | None] = []
+        self.require_auth: str | None = None   # e.g. "Basic dXNlcjpwdw==" to demand a login
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -43,11 +45,28 @@ class FakeOllama:
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _authorized(self) -> bool:
+                got = self.headers.get("Authorization")
+                outer.auth_headers.append(got)
+                if outer.require_auth and got != outer.require_auth:
+                    body = b"<html>401 Authorization Required</html>"
+                    self.send_response(401)
+                    self.send_header("WWW-Authenticate", 'Basic realm="ollama"')
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return False
+                return True
+
             def do_GET(self):
+                if not self._authorized():
+                    return
                 self._send(json.dumps({"models": MODELS}).encode())
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if not self._authorized():
+                    return
                 n = len(outer.requests)
                 outer.requests.append(req)
                 msg = outer.script(req, n)
@@ -113,9 +132,13 @@ def workspace(tmp_path: Path) -> Path:
 
 @pytest.fixture(autouse=True)
 def isolated_home(tmp_path_factory, monkeypatch):
-    """Keep config/history writes out of the real home directory."""
+    """Keep config/history/known-hosts writes out of the real home directory."""
     home = tmp_path_factory.mktemp("home")
     monkeypatch.setenv("HOME", str(home))
     import llmcmd.cli as cli
+    import llmcmd.config as config
+    import llmcmd.remote as remote
     monkeypatch.setattr(cli, "CONFIG_FILE", home / ".llmcmd" / "config.json")
+    monkeypatch.setattr(config, "DEFAULT_PATH", home / ".llmcmd" / "hosts.toml")
+    monkeypatch.setattr(remote, "KNOWN_HOSTS", home / ".llmcmd" / "known_hosts")
     return home

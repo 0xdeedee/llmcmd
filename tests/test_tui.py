@@ -13,7 +13,7 @@ from llmcmd.tui import LlmcmdApp, PromptArea
 def make_app(url, root, model="", auto_approve=False):
     client = OllamaClient(url)
     ws = Workspace(root)
-    agent = Agent(client, model, ws, Permissions(ws.root, auto_approve=auto_approve), num_ctx=16384)
+    agent = Agent(client, model, ws, Permissions(ws.state_dir(), auto_approve=auto_approve), num_ctx=16384)
     return LlmcmdApp(agent, client, None, cli._load_config, cli._save_config), agent
 
 

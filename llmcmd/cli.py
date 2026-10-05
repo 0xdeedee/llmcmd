@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 import sys
 from pathlib import Path
 
 from . import REPO_URL, __version__, ui
+from . import config as hostcfg
 from .agent import Agent
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
@@ -159,7 +161,7 @@ def pick_model(client: OllamaClient, requested: str | None, interactive: bool) -
 
 def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
     _setup_readline(agent.ws.root)
-    print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.root}"))
+    print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.display(80)}"))
     print(ui.dim("★ ") + ui.blue(REPO_URL.removeprefix("https://")) + ui.dim("  star it if you like it"))
     print(ui.dim("Chat away. /help for commands, Ctrl-C interrupts, Ctrl-D or /exit quits.\n"))
     while True:
@@ -242,6 +244,51 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
         print()
 
 
+def _confirm_host(cfg, key_type: str, fp: str) -> bool:
+    """Asked the first time llmcmd connects to a host (like ssh's own question)."""
+    if not sys.stdin.isatty():
+        return False
+    print(ui.warn(f"\nFirst connection to {cfg.host} (port {cfg.port})."))
+    print(f"  Its {key_type} key fingerprint is  {ui.bold(fp)}")
+    print(ui.dim("  If you can, compare it with the one shown on that machine "
+                 "(ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub)."))
+    try:
+        ans = input(ui.warn("Trust this host and remember it? [y/N] ")).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return ans in ("y", "yes")
+
+
+def _ask_password(cfg) -> str | None:
+    if not sys.stdin.isatty():
+        return None
+    import getpass
+    try:
+        return getpass.getpass(f"Password for {cfg.label}: ")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return None
+
+
+def _print_hosts(hosts) -> None:
+    print(ui.bold(f"Hosts file: {hosts.path}") + ("" if hosts.path.exists() else ui.dim("  (does not exist; --init-config creates it)")))
+    print(ui.bold("\nMachines to work on  (llmcmd --remote NAME)"))
+    for h in hosts.hosts.values():
+        how = "key" if h.key_file else ("password" if h.password is not None else "agent/default keys, else asks")
+        print(f"  {ui.cyan(h.name):<24} {h.label}  root={h.root or '~'}  login: {how}")
+    if not hosts.hosts:
+        print(ui.dim("  none"))
+    print(ui.bold("\nOllama servers  (llmcmd --server NAME)"))
+    for s in hosts.servers.values():
+        login = f"login as {s.username}" if s.username else "no login"
+        print(f"  {ui.cyan(s.name):<24} {s.url}  {login}" + (f"  model={s.model}" if s.model else ""))
+    if not hosts.servers:
+        print(ui.dim("  none"))
+    if hosts.defaults:
+        print(ui.bold("\nDefaults: ") + ", ".join(f"{k}={v}" for k, v in hosts.defaults.items()))
+
+
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(
         prog="llmcmd",
@@ -253,6 +300,8 @@ def main(argv: list[str] | None = None) -> None:
   llmcmd -r ~/devel/myproject -m qwen3:32b
   llmcmd --once -y "list all TODOs by file" > todos.txt
   llmcmd --ctx 65536                      bigger context for large jobs
+  llmcmd --remote buildbox                work on another machine over SSH
+  llmcmd --server gpubox                  use the Ollama running on another machine
 
 in the chat:  /help commands · Esc interrupt · F2 select mode · Ctrl-D quit
 note:         the conversation is not saved; each new run starts with an empty context
@@ -261,9 +310,19 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
     p.add_argument("-m", "--model", default=os.environ.get("LLMCMD_MODEL"),
                    help="Ollama model; skips the startup model picker (env LLMCMD_MODEL)")
-    p.add_argument("--host", default=os.environ.get("OLLAMA_HOST", "http://localhost:11434"),
+    p.add_argument("--host", default=None,
                    help="Ollama URL (env OLLAMA_HOST, default http://localhost:11434)")
-    p.add_argument("-r", "--root", default=".", help="workspace root folder (default: current dir)")
+    p.add_argument("-r", "--root", default=None,
+                   help="workspace root folder (default: current dir; with --remote: a folder on that host)")
+    g = p.add_argument_group("remote hosts (see the hosts file, ~/.llmcmd/hosts.toml)")
+    g.add_argument("--remote", metavar="NAME",
+                   help="work on the machine [hosts.NAME] over SSH: files and commands run there")
+    g.add_argument("--server", metavar="NAME",
+                   help="use the Ollama server [servers.NAME] (ip, port, optional username/password)")
+    g.add_argument("--config", metavar="FILE", help="hosts file to use instead of ~/.llmcmd/hosts.toml")
+    g.add_argument("--init-config", action="store_true",
+                   help="create a commented hosts file to fill in, then exit")
+    g.add_argument("--list-hosts", action="store_true", help="list the entries in the hosts file, then exit")
     p.add_argument("-1", "--once", action="store_true", help="answer the prompt and exit instead of staying in chat")
     p.add_argument("--plain", action="store_true", help="plain scrolling chat instead of the full-screen framed UI")
     p.add_argument("--no-mouse", action="store_true",
@@ -272,19 +331,69 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                    help="describe tools in the prompt instead of using the server's native tool calling "
                         "(llmcmd switches to this by itself when a model needs it)")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve every action (no prompts)")
-    p.add_argument("--ctx", type=int, default=int(os.environ.get("LLMCMD_CTX", "16384")),
-                   help="context window passed to Ollama as num_ctx (default 16384)")
+    p.add_argument("--ctx", type=int, default=None,
+                   help="context window passed to Ollama as num_ctx (env LLMCMD_CTX, default 16384)")
     p.add_argument("--max-steps", type=int, default=0, help="max tool rounds per request (default 0 = unlimited)")
     p.add_argument("--timeout", type=int, default=0, help="shell command timeout in seconds (default 0 = none; Esc stops it)")
     p.add_argument("-v", "--verbose", action="store_true", help="show full tool output and token speed")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")
     args = p.parse_args(argv)
 
-    root = Path(args.root).expanduser()
-    if not root.is_dir():
-        sys.exit(ui.red(f"Root folder does not exist: {root}"))
+    # ---- hosts file: remote machines to work on, remote Ollama servers
+    if args.init_config:
+        try:
+            path = hostcfg.init(args.config)
+        except hostcfg.ConfigError as e:
+            sys.exit(ui.red(str(e)))
+        print(f"Created {path} (readable only by you).\n"
+              f"Edit it, then run:  llmcmd --remote <name>   and/or   llmcmd --server <name>")
+        return
+    need_cfg = bool(args.remote or args.server or args.config or args.list_hosts)
+    try:
+        hosts = hostcfg.load(args.config, must_exist=need_cfg)
+        for w in hosts.warnings:
+            print(ui.warn("Note: " + w))
+        if args.list_hosts:
+            _print_hosts(hosts)
+            return
+        remote_name = args.remote or hosts.defaults.get("remote")
+        server_name = args.server or (None if args.host else hosts.defaults.get("server"))
+        remote_cfg = hosts.host(remote_name) if remote_name else None
+        server_cfg = hosts.server(server_name) if server_name else None
+    except hostcfg.ConfigError as e:
+        sys.exit(ui.red(str(e)))
 
-    client = OllamaClient(args.host)
+    # ---- where the model runs
+    if server_cfg and not args.host:
+        if server_cfg.warning:
+            print(ui.warn("Note: " + server_cfg.warning))
+        client = OllamaClient(server_cfg.url, auth=server_cfg.auth)
+        args.model = args.model or server_cfg.model
+        args.ctx = args.ctx or server_cfg.ctx
+    else:
+        client = OllamaClient(args.host or os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
+    args.ctx = args.ctx or int(os.environ.get("LLMCMD_CTX", "16384"))
+
+    # ---- where the files are
+    fs = None
+    if remote_cfg:
+        from . import remote as remote_mod
+        print(ui.dim(f"Connecting to {remote_cfg.label} …"))
+        try:
+            fs = remote_mod.connect(remote_cfg, confirm_host=_confirm_host, ask_password=_ask_password)
+            root = args.root or remote_cfg.root or fs.home
+            if not fs.is_dir(fs.realpath(fs.path(root))):
+                sys.exit(ui.red(f"Folder does not exist on {remote_cfg.label}: {root}"))
+        except remote_mod.RemoteError as e:
+            sys.exit(ui.red(str(e)))
+        except OSError as e:
+            sys.exit(ui.red(f"{remote_cfg.label}: {e}"))
+        atexit.register(fs.close)
+    else:
+        root = Path(args.root or ".").expanduser()
+        if not root.is_dir():
+            sys.exit(ui.red(f"Root folder does not exist: {root}"))
+
     interactive = sys.stdin.isatty() and sys.stdout.isatty() and not args.once
     use_tui = interactive and not args.plain
     if use_tui:
@@ -300,8 +409,8 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         model = pick_model(client, args.model, False) if args.model else ""
     else:
         model = pick_model(client, args.model, interactive)
-    ws = Workspace(root, command_timeout=args.timeout)
-    perms = Permissions(ws.root, auto_approve=args.yes)
+    ws = Workspace(root, command_timeout=args.timeout, fs=fs) if fs else Workspace(root, command_timeout=args.timeout)
+    perms = Permissions(ws.state_dir(), auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=args.verbose)
 

@@ -1,0 +1,54 @@
+# llmcmd hosts file
+#
+# Location: ~/.llmcmd/hosts.toml   (or pass another file with --config)
+# This file can contain passwords, so keep it private: llmcmd sets it to mode 600.
+#
+# Use an entry with:   llmcmd --remote <name>     work on that machine over SSH
+#                      llmcmd --server <name>     use the Ollama on that machine
+# Both can be combined, and without them llmcmd works locally as usual.
+
+
+# ---------------------------------------------------------------------------
+# Machines to WORK ON (files and commands run there, over SSH)
+# ---------------------------------------------------------------------------
+
+[hosts.example]
+ip       = "192.168.1.50"        # IP address or host name
+port     = 22                    # SSH port (default 22)
+username = "myuser"
+password = "change-me"
+root     = "/home/myuser/project"   # folder the model may work in (default: home folder)
+
+# Instead of `password` you can use one of these (safer):
+# password_env = "BUILDBOX_PASSWORD"     # read the password from an environment variable
+# key_file     = "~/.ssh/id_ed25519"     # log in with an SSH key
+# passphrase   = "..."                   # passphrase of that key, if it has one
+# With none of them, llmcmd tries your SSH agent and default keys, then asks for a password.
+
+# trust_new_host = true    # accept this host's key on first connect without asking
+
+
+# ---------------------------------------------------------------------------
+# OLLAMA SERVERS (where the model runs)
+# ---------------------------------------------------------------------------
+
+[servers.example]
+ip       = "192.168.1.60"        # IP address or host name
+port     = 11434                 # Ollama port (default 11434)
+# Ollama itself has no login. Set username/password only if the server sits behind
+# a reverse proxy (nginx, Caddy, ...) that asks for HTTP Basic authentication.
+username = "myuser"
+password = "change-me"
+# password_env = "OLLAMA_PASSWORD"   # read the password from an environment variable
+# https = true                       # use https:// (recommended whenever a password is sent)
+# model = "qwen3:32b"                # model to use on this server (skips the model list)
+# ctx   = 32768                      # context size to request on this server
+
+
+# ---------------------------------------------------------------------------
+# Optional defaults, used when --remote / --server are not given
+# ---------------------------------------------------------------------------
+
+# [defaults]
+# server = "example"
+# remote = "example"

@@ -33,7 +33,7 @@ class RecordingSink(ui.Sink):
 def make_agent(url, root, **kw):
     ws = Workspace(root)
     sink = RecordingSink()
-    agent = Agent(OllamaClient(url), "qwen3:32b", ws, Permissions(ws.root, auto_approve=True), sink=sink, **kw)
+    agent = Agent(OllamaClient(url), "qwen3:32b", ws, Permissions(ws.state_dir(), auto_approve=True), sink=sink, **kw)
     return agent, sink
 
 

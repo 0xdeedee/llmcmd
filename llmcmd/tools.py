@@ -9,14 +9,12 @@ import fnmatch
 import os
 import re
 import shlex
-import shutil
-import signal
-import subprocess
 import threading
-import time
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Callable
+
+from .fs import LocalFS
 
 # Directories never descended into when scanning/searching.
 DEFAULT_IGNORES = {
@@ -55,48 +53,87 @@ def _obj(props: dict, required: list[str]) -> dict:
 
 @dataclass
 class Workspace:
-    root: Path
+    """The folder the model may work in. `fs` decides where that folder lives: on this
+    machine (LocalFS, the default) or on a remote host over SSH (remote.SftpFS)."""
+
+    root: PurePath
     ignores: set[str] = field(default_factory=lambda: set(DEFAULT_IGNORES))
     command_timeout: int = 0  # seconds; 0 = no timeout
     cancel: "threading.Event | None" = None  # set by the agent when the user interrupts
+    fs: Any = field(default_factory=LocalFS)
 
     def __post_init__(self) -> None:
-        self.root = self.root.resolve()
+        self.root = self.fs.realpath(self.fs.path(str(self.root)))
 
     # ------------------------------------------------------------------ helpers
-    def resolve(self, path: str | None) -> Path:
-        p = Path(os.path.expanduser(path or "."))
+    @property
+    def is_remote(self) -> bool:
+        return self.fs.kind != "local"
+
+    def display(self, limit: int = 40) -> str:
+        """Short name of the workspace for titles: ~/devel/x, or user@host:/path."""
+        if self.is_remote:  # always keep the host visible; shorten the path instead
+            head, path = f"{self.fs.label}:", str(self.root)
+            room = max(8, limit - len(head))
+            return head + (path if len(path) <= room else "…" + path[-(room - 1):])
+        else:
+            try:
+                s = "~/" + Path(self.root).relative_to(Path.home()).as_posix()
+            except ValueError:
+                s = str(self.root)
+        return s if len(s) <= limit else "…" + s[-(limit - 1):]
+
+    def state_dir(self) -> Path:
+        """Local folder for llmcmd's own per-workspace state (permissions)."""
+        if self.is_remote:
+            safe = re.sub(r"[^A-Za-z0-9_.@-]+", "_", f"{self.fs.label}{self.root}").strip("_")
+            return Path.home() / ".llmcmd" / "remotes" / safe
+        return Path(self.root) / ".llmcmd"
+
+    def resolve(self, path: str | None) -> PurePath:
+        p = self.fs.path(path or ".")
         if not p.is_absolute():
             p = self.root / p
-        p = p.resolve()
+        p = self.fs.realpath(p)
         if p != self.root and self.root not in p.parents:
             raise ToolError(f"Path '{path}' is outside the workspace root {self.root}")
         return p
 
-    def rel(self, p: Path) -> str:
+    def rel(self, p: PurePath) -> str:
         r = p.relative_to(self.root).as_posix()
         return r or "."
 
-    def _walk(self, base: Path):
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = sorted(d for d in dirnames if d not in self.ignores)
-            yield Path(dirpath), dirnames, sorted(filenames)
+    def _walk(self, base: PurePath):
+        """Top-down walk like os.walk: yields (dir, dirnames, filenames), sorted, skipping
+        ignored folders. Callers may prune `dirnames` in place. Symlinked folders are
+        listed but not followed."""
+        try:
+            entries = self.fs.scandir(base)
+        except OSError:
+            return
+        dirnames = sorted(e.name for e in entries if e.is_dir and e.name not in self.ignores)
+        links = {e.name for e in entries if e.is_dir and e.is_link}
+        filenames = sorted(e.name for e in entries if not e.is_dir)
+        yield base, dirnames, filenames
+        for name in dirnames:
+            if name not in links:
+                yield from self._walk(base / name)
 
     # ------------------------------------------------------------------ read tools
     def list_dir(self, path: str = ".", recursive: bool = False, max_depth: int = 0) -> str:
         base = self.resolve(path)
-        if not base.is_dir():
+        if not self.fs.is_dir(base):
             raise ToolError(f"Not a directory: {path}")
         lines: list[str] = []
         if not recursive:
-            for e in sorted(base.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower())):
+            for e in sorted(self.fs.scandir(base), key=lambda x: (not x.is_dir, x.name.lower())):
                 if e.name == ".llmcmd":
                     continue
-                if e.is_dir():
+                if e.is_dir:
                     tag = "  (ignored)" if e.name in self.ignores else ""
                     lines.append(f"{e.name}/{tag}")
                 else:
-                    lines.append(f"{e.name}  ({e.stat().st_size} B)")
+                    lines.append(f"{e.name}  ({e.size} B)")
         else:
             for dirpath, dirnames, filenames in self._walk(base):
                 depth = len(dirpath.relative_to(base).parts)
@@ -111,11 +148,11 @@ class Workspace:
 
     def read_file(self, path: str, start_line: int = 1, end_line: int | None = None) -> str:
         p = self.resolve(path)
-        if not p.is_file():
+        if not self.fs.is_file(p):
             raise ToolError(f"Not a file: {path}")
-        raw = p.read_bytes()
+        raw = self.fs.read_bytes(p)
         if b"\x00" in raw[:8000]:
-            return f"[binary file, {p.stat().st_size} bytes]"
+            return f"[binary file, {len(raw)} bytes]"
         lines = raw.decode(errors="replace").splitlines()
         start = max(1, int(start_line))
         end = min(len(lines), int(end_line)) if end_line else len(lines)
@@ -126,11 +163,11 @@ class Workspace:
         base = self.resolve(path)
         hits = []
         for dirpath, dirnames, filenames in self._walk(base):
-            for name in dirnames + filenames:
+            for name, is_dir in [(d, True) for d in dirnames] + [(f, False) for f in filenames]:
                 full = dirpath / name
                 relp = full.relative_to(base).as_posix()
                 if fnmatch.fnmatch(name, pattern) or fnmatch.fnmatch(relp, pattern):
-                    hits.append(self.rel(full) + ("/" if full.is_dir() else ""))
+                    hits.append(self.rel(full) + ("/" if is_dir else ""))
         return "\n".join(hits) or "No matches."
 
     def search_text(self, query: str, path: str = ".", glob: str = "*",
@@ -141,13 +178,21 @@ class Workspace:
             rx = re.compile(query if regex else re.escape(query), flags)
         except re.error as e:
             raise ToolError(f"Bad regex: {e}")
-        files = [base] if base.is_file() else (
+        is_file = self.fs.is_file(base)
+        if not regex:
+            # remote hosts: one `grep` on the host instead of fetching every file
+            fast = self.fs.fast_search(base, query, glob, ignore_case, self.ignores)
+            if fast is not None:
+                rows = [(self.rel(base) if is_file else self.rel(base / relp), n, text)
+                        for relp, n, text in fast]
+                return "\n".join(f"{f}:{n}: {t.strip()}" for f, n, t in sorted(rows)) or "No matches."
+        files = [base] if is_file else (
             dp / f for dp, _, fs in self._walk(base) for f in fs if fnmatch.fnmatch(f, glob)
         )
         out: list[str] = []
         for f in files:
             try:
-                data = f.read_bytes()
+                data = self.fs.read_bytes(f)
                 if b"\x00" in data[:8000]:
                     continue
                 for n, line in enumerate(data.decode(errors="replace").splitlines(), 1):
@@ -159,109 +204,81 @@ class Workspace:
 
     def file_info(self, path: str) -> str:
         p = self.resolve(path)
-        if not p.exists():
+        if not self.fs.exists(p):
             raise ToolError(f"Does not exist: {path}")
-        st = p.stat()
-        kind = "directory" if p.is_dir() else "file"
-        return f"{self.rel(p)}: {kind}, {st.st_size} bytes, modified {int(st.st_mtime)}"
+        is_dir, size, mtime = self.fs.stat(p)
+        kind = "directory" if is_dir else "file"
+        return f"{self.rel(p)}: {kind}, {size} bytes, modified {int(mtime)}"
 
     # ------------------------------------------------------------------ write tools
     def write_file(self, path: str, content: str, append: bool = False) -> str:
         p = self.resolve(path)
-        if p.is_dir():
+        if self.fs.is_dir(p):
             raise ToolError(f"{path} is a directory")
-        p.parent.mkdir(parents=True, exist_ok=True)
-        existed = p.exists()
-        with open(p, "a" if append else "w", encoding="utf-8") as fh:
-            fh.write(content)
+        self.fs.makedirs(p.parent)
+        existed = self.fs.exists(p)
+        self.fs.write_text(p, content, append=append)
         verb = "Appended to" if append else ("Overwrote" if existed else "Created")
         return f"{verb} {self.rel(p)} ({len(content.encode())} bytes)"
 
     def edit_file(self, path: str, old_text: str, new_text: str, replace_all: bool = False) -> str:
         p = self.resolve(path)
-        if not p.is_file():
+        if not self.fs.is_file(p):
             raise ToolError(f"Not a file: {path}")
-        text = p.read_text(encoding="utf-8")
+        try:
+            text = self.fs.read_bytes(p).decode("utf-8")
+        except UnicodeDecodeError:
+            raise ToolError(f"{path} is not a UTF-8 text file")
         count = text.count(old_text)
         if count == 0:
             raise ToolError("old_text not found in file; read the file and copy the exact text")
         if count > 1 and not replace_all:
             raise ToolError(f"old_text occurs {count} times; give more context or set replace_all")
         text = text.replace(old_text, new_text) if replace_all else text.replace(old_text, new_text, 1)
-        p.write_text(text, encoding="utf-8")
+        self.fs.write_text(p, text)
         return f"Edited {self.rel(p)} ({count if replace_all else 1} replacement(s))"
 
     def make_dir(self, path: str) -> str:
         p = self.resolve(path)
-        p.mkdir(parents=True, exist_ok=True)
+        self.fs.makedirs(p)
         return f"Directory ready: {self.rel(p)}/"
 
     def move_path(self, source: str, destination: str) -> str:
         s, d = self.resolve(source), self.resolve(destination)
-        if not s.exists():
+        if not self.fs.exists(s):
             raise ToolError(f"Does not exist: {source}")
-        d.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(s), str(d))
+        if s == self.root:
+            raise ToolError("Refusing to move the workspace root")
+        self.fs.makedirs(d.parent)
+        self.fs.move(s, d)
         return f"Moved {self.rel(s)} -> {self.rel(d)}"
 
     def delete_path(self, path: str, recursive: bool = False) -> str:
         p = self.resolve(path)
         if p == self.root:
             raise ToolError("Refusing to delete the workspace root")
-        if not p.exists():
+        if not self.fs.exists(p):
             raise ToolError(f"Does not exist: {path}")
-        if p.is_dir():
+        if self.fs.is_dir(p):
             if recursive:
-                shutil.rmtree(p)
+                self.fs.rmtree(p)
             else:
-                p.rmdir()  # only empty dirs
+                self.fs.rmdir(p)  # only empty dirs
         else:
-            p.unlink()
+            self.fs.unlink(p)
         return f"Deleted {self.rel(p)}"
 
     # ------------------------------------------------------------------ exec tool
     def run_command(self, command: str, cwd: str = ".") -> str:
         """Run a shell command. No time limit by default; Esc (cancel) kills it."""
         wd = self.resolve(cwd)
-        proc = subprocess.Popen(
-            command, shell=True, cwd=wd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            stdin=subprocess.DEVNULL, text=True, errors="replace", start_new_session=True,
-        )
-        out_parts: list[str] = []
-        err_parts: list[str] = []
-        readers = [
-            threading.Thread(target=lambda: out_parts.append(proc.stdout.read()), daemon=True),
-            threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True),
-        ]
-        for t in readers:
-            t.start()
-        started = time.monotonic()
-        reason = ""
-        while proc.poll() is None:
-            if self.cancel is not None and self.cancel.is_set():
-                reason = "interrupted by user"
-            elif self.command_timeout and time.monotonic() - started > self.command_timeout:
-                reason = f"timed out after {self.command_timeout}s"
-            if reason:
-                try:
-                    os.killpg(proc.pid, signal.SIGTERM)
-                    try:
-                        proc.wait(3)
-                    except subprocess.TimeoutExpired:
-                        os.killpg(proc.pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError):
-                    pass
-                break
-            time.sleep(0.1)
-        proc.wait()
-        for t in readers:
-            t.join()
-        out = "".join(out_parts)
-        err = "".join(err_parts)
-        if err:
-            out += ("\n[stderr]\n" if out else "[stderr]\n") + err
-        head = f"[exit code {proc.returncode}]" + (f" [{reason}]" if reason else "")
+        res = self.fs.run(command, wd, self.cancel, self.command_timeout)
+        out = res.out
+        if res.err:
+            out += ("\n[stderr]\n" if out else "[stderr]\n") + res.err
+        head = f"[exit code {res.returncode}]" + (f" [{res.reason}]" if res.reason else "")
         return f"{head}\n{out}".rstrip()
+
 
 def command_program(command: str) -> str:
     """The program name of a shell command, used as its permission key."""

@@ -21,11 +21,11 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests don't need Ollama. They start a small fake Ollama server in-process.
+The tests don't need Ollama or a second machine. They start a small fake Ollama server and an SSH server in-process.
 
 ## Guidelines
 
-- **Keep dependencies minimal.** The core (agent, tools, Ollama client) uses only the standard library. Textual is the only runtime dependency.
+- **Keep dependencies minimal.** The core (agent, tools, Ollama client) uses only the standard library. Textual is the only required runtime dependency; paramiko is optional and only imported for `--remote`.
 - **Every new tool must stay inside the workspace.** Resolve paths with `Workspace.resolve()` and give the tool the right kind: `read`, `write` or `exec`.
 - **Both UIs share the agent through the `Sink` interface** in `ui.py`. If the agent needs to show something new, add a method there and implement it in `ConsoleSink` (plain mode) and `TuiSink` (framed mode).
 - **Add or update tests** in `tests/` for behavior changes.

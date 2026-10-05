@@ -39,8 +39,10 @@ def console_asker(key: str, summary: str) -> tuple[str, str]:
 
 
 class Permissions:
-    def __init__(self, root: Path, auto_approve: bool = False, asker: Asker = console_asker) -> None:
-        self.file = root / ".llmcmd" / "permissions.json"
+    def __init__(self, state_dir: Path, auto_approve: bool = False, asker: Asker = console_asker) -> None:
+        """`state_dir` is where approvals are stored: <project>/.llmcmd for local
+        workspaces (Workspace.state_dir()), ~/.llmcmd/remotes/<host> for remote ones."""
+        self.file = Path(state_dir) / "permissions.json"
         self.auto_approve = auto_approve
         self.asker = asker
         self.approved: set[str] = set()

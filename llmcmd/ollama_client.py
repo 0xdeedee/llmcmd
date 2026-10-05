@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import http.client
 import json
 import socket
@@ -10,6 +11,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable, Iterator
+
+
+CONNECT_TIMEOUT = 10  # seconds to reach the server; replies themselves may take as long as they need
 
 
 class OllamaError(RuntimeError):
@@ -21,16 +25,31 @@ class Aborted(KeyboardInterrupt):
 
 
 class OllamaClient:
-    def __init__(self, host: str, timeout: float | None = None) -> None:
+    def __init__(self, host: str, timeout: float | None = None,
+                 auth: tuple[str, str] | None = None) -> None:
+        """`auth` = (username, password) for servers behind a reverse proxy that asks for
+        HTTP Basic authentication (Ollama itself has no login)."""
         # no read timeout: loading a big model or evaluating a long prompt can take many minutes
         if not host.startswith(("http://", "https://")):
             host = "http://" + host
         self.host = host.rstrip("/")
         self.timeout = timeout
+        self._headers = {"Content-Type": "application/json"}
+        if auth:
+            token = base64.b64encode(f"{auth[0]}:{auth[1]}".encode("utf-8")).decode("ascii")
+            self._headers["Authorization"] = "Basic " + token
         self._conn: http.client.HTTPConnection | None = None
         self._sock: socket.socket | None = None
         self._aborted = threading.Event()
         self._lock = threading.Lock()
+
+    def _http_error(self, status: int, body: str) -> str:
+        if status in (401, 403):
+            had = "the username/password were rejected" if "Authorization" in self._headers \
+                else "it asks for a username and password"
+            return (f"The server at {self.host} refused the login (HTTP {status}): {had}. "
+                    f"Check the [servers.…] entry in your hosts file.")
+        return f"Ollama returned HTTP {status}: {body}"
 
     def abort(self) -> None:
         """Cut the in-flight chat request from another thread (also stops generation in Ollama)."""
@@ -47,20 +66,22 @@ class OllamaClient:
         """POST with http.client so the socket can be shut down by abort()."""
         u = urllib.parse.urlsplit(self.host)
         cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
-        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=self.timeout)
+        # short timeout for *connecting* (an unreachable server should fail fast) …
+        conn = cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=CONNECT_TIMEOUT)
         with self._lock:
             self._conn = conn
         if self._aborted.is_set():
             raise Aborted()
         try:
             conn.connect()
+            conn.sock.settimeout(self.timeout)   # … but no limit on waiting for the model's reply
             with self._lock:
                 # keep our own handle: http.client drops conn.sock once the response starts
                 self._sock = conn.sock
             if self._aborted.is_set():
                 raise Aborted()
             conn.request("POST", (u.path or "") + path, body=json.dumps(payload).encode(),
-                         headers={"Content-Type": "application/json"})
+                         headers=self._headers)
             resp = conn.getresponse()
         except OSError as e:
             if self._aborted.is_set():
@@ -76,7 +97,7 @@ class OllamaClient:
                 body = json.loads(body).get("error", body)
             except Exception:
                 pass
-            raise OllamaError(f"Ollama returned HTTP {resp.status}: {body}")
+            raise OllamaError(self._http_error(resp.status, body))
         return resp
 
     # ------------------------------------------------------------------ low level
@@ -86,17 +107,17 @@ class OllamaClient:
             self.host + path,
             data=data,
             method=method,
-            headers={"Content-Type": "application/json"},
+            headers=self._headers,
         )
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout or 30)
+            return urllib.request.urlopen(req, timeout=self.timeout or CONNECT_TIMEOUT)
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")
             try:
                 body = json.loads(body).get("error", body)
             except Exception:
                 pass
-            raise OllamaError(f"Ollama returned HTTP {e.code}: {body}") from None
+            raise OllamaError(self._http_error(e.code, body)) from None
         except urllib.error.URLError as e:
             raise OllamaError(
                 f"Cannot reach Ollama at {self.host} ({e.reason}). Is `ollama serve` running?"

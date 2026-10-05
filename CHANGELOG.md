@@ -4,6 +4,25 @@ All notable changes to llmcmd are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [0.2.0] - 2026-10-05
+
+### Added
+- **Remote workspaces over SSH** (`--remote NAME`): every file and shell tool runs on another machine, with the same sandbox, permission prompts and output as locally. It needs only an SSH server with SFTP and a POSIX shell on the host. Install with `pip install 'llmcmd[ssh]'`.
+  - Login by password, password from an environment variable, SSH key, or agent/default keys with a password prompt as last resort
+  - Host keys are verified: first-time fingerprint question, remembered in `~/.llmcmd/known_hosts`, and a changed key is refused before any password is sent
+  - Esc and `--timeout` kill the remote command's whole process group; dropped connections reconnect automatically
+  - Plain-text searches run as one `grep` on the host; regex searches keep Python's regex semantics
+- **Remote Ollama servers** (`--server NAME`): ip and port from the hosts file, with optional username/password (HTTP Basic, for servers behind a reverse proxy), `https`, and per-server `model` and `ctx`
+- **Hosts file** `~/.llmcmd/hosts.toml` with `[hosts.*]`, `[servers.*]` and `[defaults]`:
+  - `--init-config` writes a commented template, and `--list-hosts` shows the entries without passwords
+  - `--config FILE` reads another file
+  - the file is kept at mode 600, and mistakes get clear error messages
+  - `hosts.example.toml` ships as an example
+
+### Changed
+- The tools now go through a filesystem backend (`fs.py`), so local and remote workspaces share one implementation
+- Permissions for remote workspaces are stored on the local machine in `~/.llmcmd/remotes/`
+
 ## [0.1.0] - 2026-09-29
 
 First public release.
@@ -31,4 +50,5 @@ First public release.
 - **A step-by-step user guide** (`docs/USAGE.md`) and usage examples in `llmcmd --help`
 - **Input history** that persists across sessions, and the last-used model preselected at startup
 
+[0.2.0]: https://github.com/0xDEEDEE/llmcmd/releases/tag/v0.2.0
 [0.1.0]: https://github.com/0xDEEDEE/llmcmd/releases/tag/v0.1.0
