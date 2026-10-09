@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import time
 import json
 import os
 import sys
@@ -237,7 +238,8 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     print(ui.dim("No task list yet. The model creates one for requests with several steps."))
             elif cmd == "/verbose":
                 agent.verbose = not agent.verbose
-                print(ui.dim(f"verbose={'on' if agent.verbose else 'off'}"))
+                _save_config(verbose=agent.verbose)
+                print(ui.dim(f"verbose={'on' if agent.verbose else 'off'} (remembered for next time)"))
             else:
                 print(ui.red(f"Unknown command {cmd}. Type /help."))
             continue
@@ -249,6 +251,21 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
             if agent.messages and agent.messages[-1]["role"] == "user":
                 agent.messages.pop()
         print()
+
+
+def preload_model(client: OllamaClient, model: str, num_ctx: int | None) -> None:
+    """Plain mode: load the chosen model before the first question (Ctrl-C skips)."""
+    if not model or model in client.loaded_models():
+        return
+    t0 = time.monotonic()
+    print(ui.dim(f"Loading {model} …"), end="", flush=True)
+    try:
+        client.load_model(model, num_ctx)
+        print(ui.dim(f" ready ({time.monotonic() - t0:.1f}s)"))
+    except KeyboardInterrupt:
+        print(ui.dim(" skipped"))
+    except OllamaError as e:
+        print(ui.warn(f" could not preload: {e}"))
 
 
 def _confirm_host(cfg, key_type: str, fp: str) -> bool:
@@ -342,7 +359,11 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                    help="context window passed to Ollama as num_ctx (env LLMCMD_CTX, default 16384)")
     p.add_argument("--max-steps", type=int, default=0, help="max tool rounds per request (default 0 = unlimited)")
     p.add_argument("--timeout", type=int, default=0, help="shell command timeout in seconds (default 0 = none; Esc stops it)")
-    p.add_argument("-v", "--verbose", action="store_true", help="show full tool output and token speed")
+    p.add_argument("-v", "--verbose", action="store_true",
+                   help="statistics box and full tool output (on by default; /verbose switches and remembers it)")
+    p.add_argument("--no-verbose", action="store_true", help="turn verbose mode off for this run")
+    p.add_argument("--no-start", action="store_true",
+                   help="don't start Ollama automatically when it isn't running")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")
     args = p.parse_args(argv)
 
@@ -381,6 +402,22 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         client = OllamaClient(args.host or os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
     args.ctx = args.ctx or int(os.environ.get("LLMCMD_CTX", "16384"))
 
+    # ---- start the local Ollama server if nothing is listening yet
+    if not args.no_start:
+        from .ollama_server import ensure_running
+        try:
+            ensure_running(client, say=lambda s: print(ui.dim(s)))
+        except OllamaError as e:
+            sys.exit(ui.red(str(e)))
+
+    # ---- verbose: on by default, the last /verbose choice is remembered
+    if args.verbose:
+        verbose = True
+    elif args.no_verbose:
+        verbose = False
+    else:
+        verbose = bool(_load_config().get("verbose", True))
+
     # ---- where the files are
     fs = None
     if remote_cfg:
@@ -416,10 +453,12 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         model = pick_model(client, args.model, False) if args.model else ""
     else:
         model = pick_model(client, args.model, interactive)
+        if interactive:
+            preload_model(client, model, args.ctx)
     ws = Workspace(root, command_timeout=args.timeout, fs=fs) if fs else Workspace(root, command_timeout=args.timeout)
     perms = Permissions(ws.state_dir(), auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
-                  verbose=args.verbose)
+                  verbose=verbose)
 
     # models known to need text tool mode (remembered from earlier sessions)
     agent.text_tool_models = set(_load_config().get("text_tool_models", []))

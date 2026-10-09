@@ -101,7 +101,8 @@ class OllamaClient:
         return resp
 
     # ------------------------------------------------------------------ low level
-    def _request(self, path: str, payload: dict | None = None, method: str = "POST"):
+    def _request(self, path: str, payload: dict | None = None, method: str = "POST",
+                 timeout: float | None = -1):
         data = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(
             self.host + path,
@@ -110,7 +111,9 @@ class OllamaClient:
             headers=self._headers,
         )
         try:
-            return urllib.request.urlopen(req, timeout=self.timeout or CONNECT_TIMEOUT)
+            if timeout == -1:
+                timeout = self.timeout or CONNECT_TIMEOUT
+            return urllib.request.urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as e:
             body = e.read().decode(errors="replace")
             try:
@@ -139,6 +142,34 @@ class OllamaClient:
                 "family": d.get("family", ""),
             })
         return sorted(out, key=lambda x: x["name"])
+
+    def is_up(self, timeout: float = 2.0) -> bool:
+        """True if an Ollama server answers at this address."""
+        try:
+            with self._request("/api/version", method="GET", timeout=timeout) as r:
+                r.read()
+            return True
+        except OllamaError as e:
+            # a server that answers with an HTTP error (e.g. a login proxy) is still up
+            return "HTTP" in str(e) or "refused the login" in str(e)
+
+    def loaded_models(self) -> list[str]:
+        """Models currently loaded in memory (GET /api/ps)."""
+        try:
+            with self._request("/api/ps", method="GET") as r:
+                data = json.load(r)
+        except (OllamaError, ValueError):
+            return []
+        return [m.get("name") or m.get("model", "") for m in data.get("models", [])]
+
+    def load_model(self, model: str, num_ctx: int | None = None) -> None:
+        """Load a model into memory now, with the context size llmcmd will use, so the
+        first real request doesn't wait for loading (or trigger a reload)."""
+        payload: dict[str, Any] = {"model": model, "prompt": "", "stream": False}
+        if num_ctx:
+            payload["options"] = {"num_ctx": num_ctx}
+        with self._request("/api/generate", payload, timeout=None) as r:
+            r.read()
 
     def list_models(self) -> list[str]:
         return [m["name"] for m in self.model_details()]

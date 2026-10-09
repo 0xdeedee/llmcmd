@@ -1,0 +1,117 @@
+"""Starting the local Ollama server, preloading the model, and the verbose default."""
+
+import os
+import signal
+import socket
+import stat
+import sys
+import textwrap
+
+import pytest
+
+from llmcmd import cli, ollama_server
+from llmcmd.ollama_client import OllamaClient, OllamaError
+
+
+def free_port() -> int:
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.fixture
+def fake_ollama_binary(tmp_path, monkeypatch):
+    """An `ollama` executable on PATH whose `serve` starts a tiny server on $OLLAMA_HOST."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / "ollama"
+    pidfile = tmp_path / "serve.pid"
+    exe.write_text(textwrap.dedent(f"""\
+        #!{sys.executable}
+        import os, sys, time
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        if sys.argv[1:] != ["serve"]:
+            sys.exit(2)
+        if os.environ.get("FAKE_OLLAMA_CRASH"):
+            print("Error: listen tcp: address already in use", flush=True)
+            sys.exit(1)
+        open({str(pidfile)!r}, "w").write(str(os.getpid()))
+        host, port = os.environ["OLLAMA_HOST"].rsplit(":", 1)
+        time.sleep(0.5)  # a real server takes a moment to come up
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_GET(self):
+                body = b'{{"version": "fake"}}'
+                self.send_response(200); self.send_header("Content-Length", str(len(body)))
+                self.end_headers(); self.wfile.write(body)
+        print("Listening on", host, port, flush=True)
+        HTTPServer((host, int(port)), H).serve_forever()
+        """))
+    exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(ollama_server, "LOG_FILE", tmp_path / "ollama.log")
+    yield pidfile
+    if pidfile.exists():
+        try:
+            os.kill(int(pidfile.read_text()), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def test_starts_ollama_when_nothing_is_listening(fake_ollama_binary):
+    client = OllamaClient(f"http://127.0.0.1:{free_port()}")
+    assert not client.is_up()
+    said = []
+    assert ollama_server.ensure_running(client, say=said.append) is True
+    assert client.is_up()
+    assert "starting it" in said[0] and "ready" in said[-1]
+    assert "Listening on 127.0.0.1" in ollama_server.LOG_FILE.read_text()
+    # already running: nothing to do
+    assert ollama_server.ensure_running(client, say=said.append) is False
+
+
+def test_reports_when_ollama_cannot_start(fake_ollama_binary, monkeypatch):
+    monkeypatch.setenv("FAKE_OLLAMA_CRASH", "1")
+    with pytest.raises(OllamaError, match="(?s)exited.*address already in use"):
+        ollama_server.ensure_running(OllamaClient(f"http://127.0.0.1:{free_port()}"), say=lambda s: None)
+
+
+def test_missing_ollama_binary(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(ollama_server, "_MAC_APP_BINARIES", [])
+    with pytest.raises(OllamaError, match="`ollama` command was not found"):
+        ollama_server.ensure_running(OllamaClient(f"http://127.0.0.1:{free_port()}"), say=lambda s: None)
+
+
+def test_never_starts_anything_for_a_remote_server(fake_ollama_binary):
+    client = OllamaClient("http://192.0.2.1:11434")     # TEST-NET address, nothing there
+    client.is_up = lambda timeout=2.0: False             # don't wait for a real timeout
+    assert ollama_server.ensure_running(client, say=lambda s: None) is False
+    assert not fake_ollama_binary.exists()               # `ollama serve` was not run
+
+
+def test_preload_loads_the_model_once_with_the_context_size(fake_ollama, capsys):
+    server = fake_ollama(lambda req, n: {"content": "hi"})
+    client = OllamaClient(server.url)
+    cli.preload_model(client, "qwen3:32b", 32768)
+    assert server.load_requests == [{"model": "qwen3:32b", "prompt": "", "stream": False,
+                                     "options": {"num_ctx": 32768}}]
+    assert "Loading qwen3:32b" in capsys.readouterr().out
+    cli.preload_model(client, "qwen3:32b", 32768)       # already in memory: skipped
+    assert len(server.load_requests) == 1
+
+
+@pytest.mark.parametrize("argv, config, shows_speed", [
+    ([], None, True),                       # verbose is on by default
+    (["--no-verbose"], None, False),
+    ([], {"verbose": False}, False),        # the remembered /verbose choice
+    (["-v"], {"verbose": False}, True),
+])
+def test_verbose_default(fake_ollama, capsys, argv, config, shows_speed):
+    server = fake_ollama(lambda req, n: {"content": "hello"})
+    if config is not None:
+        cli._save_config(**config)
+    cli.main(["--host", server.url, "-m", "qwen3:32b", "--once", *argv, "hi"])
+    assert ("tok/s" in capsys.readouterr().out) is shows_speed

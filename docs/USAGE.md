@@ -24,7 +24,7 @@ llmcmd doesn't contain a model. It talks to [Ollama](https://ollama.com), which 
 - **macOS:** download the app from [ollama.com/download](https://ollama.com/download), or run `brew install ollama`.
 - **Linux:** run `curl -fsSL https://ollama.com/install.sh | sh`.
 
-**Start it.** Open the Ollama app, or run `ollama serve` in a terminal and leave it running.
+**Start it — or let llmcmd do it.** When no Ollama is running on this machine, llmcmd starts `ollama serve` in the background by itself (log: `~/.llmcmd/ollama.log`). You can still open the Ollama app or run `ollama serve` yourself; `--no-start` stops llmcmd from doing it.
 
 **Download a model that supports tool calling:**
 
@@ -83,7 +83,7 @@ Watch what happens:
   This is a firmware project for …
 ```
 
-The spinner above the input shows what's going on: *thinking*, *writing*, or *running read_file*, with a seconds counter. The very first answer can take a minute while Ollama loads the model into memory.
+The spinner above the input shows what's going on: *thinking*, *writing*, or *running read_file*, with a seconds counter. Right after you pick a model, llmcmd loads it into memory (the spinner says `loading …`, which can take a minute for big models), so your first question doesn't have to wait for it. In the top-right corner, the statistics box shows speed, context use and tokens. Type `/verbose` to hide it; llmcmd remembers that.
 
 For jobs with several steps, the model first writes a short **plan**, shown once in the chat as `▣ Plan`. The **bottom line of the frame** then counts along, for example `task 2 of 6 completed · now: Write tests/test_led.c`. Type `/tasks` to see the whole list.
 
@@ -311,7 +311,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
-| `/verbose` | Statistics box (speed, context use, tokens) and full tool output |
+| `/verbose` | Statistics box (speed, context use, tokens) and full tool output: on by default, toggle is remembered |
 | `/exit` | Quit |
 
 **Useful options**
@@ -327,7 +327,8 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `-y` | Don't ask for permissions |
 | `--no-mouse` | Start in select mode |
 | `--plain` | Classic scrolling chat |
-| `-v` | Verbose: full tool output, token speed |
+| `--no-verbose` | Verbose mode off for this run (it's on by default) |
+| `--no-start` | Don't start `ollama serve` automatically |
 
 ---
 

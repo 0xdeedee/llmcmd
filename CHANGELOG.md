@@ -4,6 +4,16 @@ All notable changes to llmcmd are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- **Ollama starts automatically**: when nothing answers on a local Ollama address, llmcmd runs `ollama serve` in the background, waits until it's ready, and logs its output to `~/.llmcmd/ollama.log`. If it fails, the error shows the log's last lines. It finds `ollama` on PATH or inside the Ollama app on macOS. A remote server is never started. `--no-start` turns this off.
+- **The selected model is loaded right away**, with llmcmd's context size, at startup and after `/model`. The spinner shows `loading <model>` meanwhile, so the first question doesn't wait for it.
+- `--no-verbose` turns verbose mode off for one run
+
+### Changed
+- **Verbose mode is on by default**: statistics box and full tool output. `/verbose` switches it and the choice is remembered in `~/.llmcmd/config.json`.
+
 ## [0.2.0] - 2026-10-05
 
 ### Added

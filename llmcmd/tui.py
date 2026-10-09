@@ -384,6 +384,7 @@ class LlmcmdApp(App):
         self._reply_text = ""
         self._pending_perm = None
         self._shown_plan_size = 0
+        self._preloading = False
         self._last_stats: dict = {}
         self._spin_label = "thinking"
         self._spin_i = 0
@@ -421,6 +422,7 @@ class LlmcmdApp(App):
         inp.disabled = False
         inp.focus()
         self._set_status()
+        self.preload()
         if self.first_prompt:
             text, self.first_prompt = self.first_prompt, None
             self.submit(text)
@@ -471,6 +473,42 @@ class LlmcmdApp(App):
             self.add_line(Text("▣ Plan\n" + "\n".join("  " + l for l in ui.task_lines(tasks)), style="cyan"),
                           "notice")
         self._set_status()
+
+    # ------------------------------------------------------------------ model preload
+    @work(thread=True, exclusive=True, group="preload")
+    def preload(self) -> None:
+        """Load the selected model into memory right away (with llmcmd's context size),
+        so the first question doesn't wait for it. You can type meanwhile."""
+        model = self.agent.model
+        if not model:
+            return
+        try:
+            if model in self.client.loaded_models():
+                return
+        except Exception:
+            return
+        self.call_from_thread(self._preload_started, model)
+        t0 = time.monotonic()
+        try:
+            self.client.load_model(model, self.agent.num_ctx)
+            note, style = f"{model} loaded ({time.monotonic() - t0:.1f}s)", "dim"
+        except OllamaError as e:
+            note, style = f"Could not preload {model}: {e}", "yellow"
+        except Exception as e:  # never let a preload problem disturb the session
+            note, style = f"Could not preload {model}: {e!r}", "yellow"
+        self.call_from_thread(self._preload_done, note, style)
+
+    def _preload_started(self, model: str) -> None:
+        self._preloading = True
+        if not self.busy:
+            self.spin_start()
+            self.spin_label(f"loading {model}")
+
+    def _preload_done(self, note: str, style: str) -> None:
+        self._preloading = False
+        self.add_line(Text(note, style=style), "notice")
+        if not self.busy:
+            self.spin_stop()
 
     # ------------------------------------------------------------------ spinner
     def spin_start(self) -> None:
@@ -662,6 +700,7 @@ class LlmcmdApp(App):
                 self.update_stats(self._last_stats)
                 self.save_config(last_model=m)
                 self._set_status()
+                self.preload()
                 say(f"Model: {m}")
             else:
                 say(f"Not found. Installed: {', '.join(names)}", "red")
@@ -699,6 +738,7 @@ class LlmcmdApp(App):
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
         elif cmd == "/verbose":
             a.verbose = not a.verbose
+            self.save_config(verbose=a.verbose)
             self.update_stats(self._last_stats)
             say(f"verbose={'on' if a.verbose else 'off'}"
                 + (": statistics in the top-right corner, full tool output in the chat" if a.verbose else ""))

@@ -110,12 +110,13 @@ git clone https://github.com/0xDEEDEE/llmcmd.git && cd llmcmd
 pip install -e ".[dev]"        # editable install, plus test tools
 ```
 
-Then make sure Ollama is running and has a model:
+Then make sure Ollama has a model:
 
 ```bash
-ollama serve            # not needed if the Ollama app is already running
 ollama pull qwen3:32b   # or any other model that supports tool calling
 ```
+
+You don't need to start Ollama yourself. If nothing answers on the local Ollama address, llmcmd runs `ollama serve` in the background and waits for it (its output goes to `~/.llmcmd/ollama.log`). The server keeps running after llmcmd exits, so other instances and the next start use it too. `--no-start` turns this off.
 
 ## Quick start
 
@@ -125,6 +126,8 @@ llmcmd                         # pick a model, then chat
 ```
 
 At startup llmcmd shows the models installed in Ollama, with their size and quantization. Pick one with the arrow keys and Enter, by typing its number, or by typing part of its name. Press Enter to reuse the model from last time.
+
+The model you pick is loaded into memory straight away, with llmcmd's context size, so your first question doesn't wait for it. The spinner shows `loading <model>` until it's ready. Verbose mode is on from the start: the statistics box sits in the top-right corner.
 
 Then just ask for what you want:
 
@@ -167,7 +170,7 @@ llmcmd runs full-screen inside a rounded frame:
 
 **Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears once in the chat, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
 
-**Statistics (verbose mode).** Start with `-v`, or type `/verbose`, and a small box appears in the top-right corner, titled with the model's name. It floats over the chat and updates after every reply:
+**Statistics (verbose mode).** Verbose mode is on by default (`/verbose` switches it and remembers your choice; `--no-verbose` turns it off for one run). In verbose mode a small box appears in the top-right corner, titled with the model's name. It floats over the chat and updates after every reply:
 
 ```
 ╭──────────────────────── qwen3:32b ─╮
@@ -179,7 +182,7 @@ llmcmd runs full-screen inside a rounded frame:
 ╰────────────────────────────────────╯
 ```
 
-The context line helps you choose `--ctx`: when it often approaches 100%, llmcmd has to shrink older parts of the conversation, and a larger context gives better results. `/verbose` again hides the box.
+The context line helps you choose `--ctx`: when it often approaches 100%, llmcmd has to shrink older parts of the conversation, and a larger context gives better results. `/verbose` hides the box, and llmcmd remembers that for the next start.
 
 Permission questions and the model picker open as pop-up dialogs.
 
@@ -229,7 +232,9 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
-| `-v`, `--verbose` | | off | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply) |
+| `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
+| `--no-verbose` | | | Turn verbose mode off for this run |
+| `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running |
 | `--version`, `-h` | | | Show the version or the help |
 
 Examples:
@@ -258,7 +263,7 @@ Type these in the input box:
 | `/copy all` | Copy the whole conversation |
 | `/select` | Toggle select mode (same as F2) |
 | `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
-| `/verbose` | Toggle verbose mode: full tool output and the statistics box |
+| `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |
 
 ## What the model can do
@@ -446,7 +451,8 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 
 | File | What's in it |
 |---|---|
-| `~/.llmcmd/config.json` | Last model you picked, and which models need text tool mode |
+| `~/.llmcmd/config.json` | Last model you picked, verbose on/off, and which models need text tool mode |
+| `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
 | `~/.llmcmd/hosts.toml` | Remote machines and Ollama servers, including their logins. You create it; llmcmd keeps it at mode 600. |
@@ -458,7 +464,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 ## Troubleshooting
 
 **"Cannot reach Ollama at http://localhost:11434"**
-Ollama isn't running. Start the Ollama app or run `ollama serve`. If Ollama runs on another machine, use `--host http://that-machine:11434`, and start Ollama there with `OLLAMA_HOST=0.0.0.0`.
+Ollama isn't running and llmcmd couldn't start it. For a local address, llmcmd starts `ollama serve` by itself; check that `ollama` is installed and on your PATH (on macOS the Ollama app's binary is found too). If llmcmd says Ollama "didn't come up", the last lines of `~/.llmcmd/ollama.log` are shown with the reason, often a port already in use. llmcmd never starts a server on another machine: there, start Ollama yourself with `OLLAMA_HOST=0.0.0.0`, and use `--host http://that-machine:11434` or `--server NAME`.
 
 **"Ollama has no models"**
 Pull one: `ollama pull qwen3:32b`.

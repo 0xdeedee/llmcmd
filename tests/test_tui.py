@@ -220,3 +220,27 @@ async def test_verbose_shows_statistics_box_top_right(fake_ollama, workspace):
         await pilot.pause(0.1)
         assert not box.display
         await pilot.press("ctrl+d")
+
+
+async def test_selected_model_is_loaded_right_away(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    app, agent = make_app(server.url, workspace)               # no model yet: the picker opens
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.3)
+        await pilot.press("2")                                  # pick qwen3:32b
+        for _ in range(60):
+            await pilot.pause(0.05)
+            if server.load_requests and not app._preloading:
+                break
+        assert server.load_requests[0]["model"] == "qwen3:32b"
+        assert server.load_requests[0]["options"] == {"num_ctx": 16384}
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "qwen3:32b loaded" in chat
+        await type_text(pilot, "/model gpt-oss")                # switching loads the new one too
+        await pilot.press("enter")
+        for _ in range(60):
+            await pilot.pause(0.05)
+            if len(server.load_requests) == 2 and not app._preloading:
+                break
+        assert server.load_requests[1]["model"] == "gpt-oss:20b"
+        await pilot.press("ctrl+d")

@@ -30,6 +30,8 @@ class FakeOllama:
         self.requests: list[dict] = []
         self.auth_headers: list[str | None] = []
         self.require_auth: str | None = None   # e.g. "Basic dXNlcjpwdw==" to demand a login
+        self.loaded: list[str] = []            # models "in memory" (GET /api/ps)
+        self.load_requests: list[dict] = []    # POST /api/generate bodies (model preloads)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -61,11 +63,21 @@ class FakeOllama:
             def do_GET(self):
                 if not self._authorized():
                     return
-                self._send(json.dumps({"models": MODELS}).encode())
+                if self.path == "/api/ps":
+                    self._send(json.dumps({"models": [{"name": m} for m in outer.loaded]}).encode())
+                elif self.path == "/api/version":
+                    self._send(b'{"version": "0.0-test"}')
+                else:
+                    self._send(json.dumps({"models": MODELS}).encode())
 
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not self._authorized():
+                    return
+                if self.path == "/api/generate":     # empty prompt = load the model
+                    outer.load_requests.append(req)
+                    outer.loaded.append(req["model"])
+                    self._send(json.dumps({"model": req["model"], "done": True}).encode())
                     return
                 n = len(outer.requests)
                 outer.requests.append(req)
