@@ -167,6 +167,20 @@ llmcmd runs full-screen inside a rounded frame:
 
 **Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears once in the chat, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
 
+**Statistics (verbose mode).** Start with `-v`, or type `/verbose`, and a small box appears in the top-right corner, titled with the model's name. It floats over the chat and updates after every reply:
+
+```
+╭──────────────────────── qwen3:32b ─╮
+│ speed   38.6 tok/s  (read 512/s)   │   generation speed (prompt reading speed)
+│ context ~3.7k / 32.8k  11%         │   how full the context window is (estimate)
+│ tokens  in 13.8k · out 960         │   prompt tokens processed / generated, this session
+│ rounds  4 · tools 4                │   model replies and tool calls, this session
+│ last    6.2s · first token 0.8s    │   last reply's total time and time to first token
+╰────────────────────────────────────╯
+```
+
+The context line helps you choose `--ctx`: when it often approaches 100%, llmcmd has to shrink older parts of the conversation, and a larger context gives better results. `/verbose` again hides the box.
+
 Permission questions and the model picker open as pop-up dialogs.
 
 ### Keys
@@ -215,7 +229,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
-| `-v`, `--verbose` | | off | Show full tool output, token counts and tokens/s |
+| `-v`, `--verbose` | | off | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply) |
 | `--version`, `-h` | | | Show the version or the help |
 
 Examples:
@@ -244,7 +258,7 @@ Type these in the input box:
 | `/copy all` | Copy the whole conversation |
 | `/select` | Toggle select mode (same as F2) |
 | `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
-| `/verbose` | Toggle full tool output and speed info |
+| `/verbose` | Toggle verbose mode: full tool output and the statistics box |
 | `/exit` | Quit (same as Ctrl-D) |
 
 ## What the model can do

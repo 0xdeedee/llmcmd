@@ -311,7 +311,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
-| `/verbose` | Show full tool output and speed |
+| `/verbose` | Statistics box (speed, context use, tokens) and full tool output |
 | `/exit` | Quit |
 
 **Useful options**

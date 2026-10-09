@@ -6,6 +6,7 @@ import json
 import re
 import itertools
 import threading
+import time
 from datetime import date
 
 from . import ui
@@ -168,6 +169,10 @@ class Agent:
                                                                 "enum": ["pending", "in_progress", "done"]}},
                                       "required": ["title", "status"]}}}, ["tasks"]),
             self._update_tasks, "read")
+        # running statistics for this session (shown in verbose mode)
+        self.stats: dict = {"rounds": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0,
+                            "tps": None, "prompt_tps": None, "last_secs": None, "first_token_secs": None,
+                            "load_secs": None, "ctx_used": 0, "ctx_max": num_ctx}
         self.num_ctx = num_ctx
         self.options = {"num_ctx": num_ctx} if num_ctx else None
         self.max_steps = max_steps  # 0 = unlimited
@@ -446,6 +451,25 @@ class Agent:
         current = next((t["title"] for t in self.tasks if t["status"] == "in_progress"), None)
         return done, len(self.tasks), current
 
+    # ------------------------------------------------------------------ statistics
+    def _record_stats(self, ollama: dict, st: dict) -> None:
+        s = self.stats
+        now = time.monotonic()
+        s["rounds"] += 1
+        s["tokens_out"] += ollama.get("eval_count") or 0
+        s["tokens_in"] += ollama.get("prompt_eval_count") or 0
+        if ollama.get("eval_count") and ollama.get("eval_duration"):
+            s["tps"] = ollama["eval_count"] / (ollama["eval_duration"] / 1e9)
+        if ollama.get("prompt_eval_count") and ollama.get("prompt_eval_duration"):
+            s["prompt_tps"] = ollama["prompt_eval_count"] / (ollama["prompt_eval_duration"] / 1e9)
+        load = ollama.get("load_duration")
+        s["load_secs"] = load / 1e9 if load else None
+        s["last_secs"] = now - st.get("t0", now)
+        s["first_token_secs"] = (st["first"] - st["t0"]) if "first" in st and "t0" in st else None
+        s["ctx_used"] = self._tokens()
+        s["ctx_max"] = self.num_ctx
+        self.sink.stats_updated(dict(s))
+
     # ------------------------------------------------------------------ main loop
     def ask(self, text: str) -> str:
         out = self.sink
@@ -467,6 +491,7 @@ class Agent:
                     raise Cancelled()
                 if not st["buf"]:
                     out.thinking_stop()  # first token arrived
+                    st["first"] = time.monotonic()
                 st["buf"] += tok
                 if st["mode"] is None:
                     looks = _looks_like_json_call(st["buf"])
@@ -481,6 +506,7 @@ class Agent:
                     out.reply_token(tok)
 
             out.thinking_start()
+            st["t0"] = time.monotonic()
             try:
                 if self.text_tools:
                     reply = self.client.chat(self.model, self._text_mode_messages(), tools=None,
@@ -527,7 +553,9 @@ class Agent:
             if st["mode"] == "print":
                 out.reply_end()
 
-            if self.verbose and stats.get("eval_count") and stats.get("eval_duration"):
+            self._record_stats(stats, st)
+            if self.verbose and not getattr(out, "has_stats_panel", False) \
+                    and stats.get("eval_count") and stats.get("eval_duration"):
                 tps = stats["eval_count"] / (stats["eval_duration"] / 1e9)
                 out.notice(f"[{stats['eval_count']} tokens, {tps:.1f} tok/s]", "dim")
 
@@ -549,6 +577,10 @@ class Agent:
                         result = "Interrupted by user."
                         out.notice("[interrupted]", "warn")
                 self.messages.append({"role": "tool", "tool_name": name, "content": result})
+                if name != "update_tasks":
+                    self.stats["tool_calls"] += 1
+            self.stats["ctx_used"] = self._tokens()
+            out.stats_updated(dict(self.stats))
             if self.cancel.is_set():
                 out.notice("[interrupted]", "warn")
                 return final

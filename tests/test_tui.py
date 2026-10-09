@@ -180,3 +180,43 @@ async def test_bottom_line_shows_task_progress(fake_ollama, workspace):
         chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
         assert "✓ Run tests" in chat
         await pilot.press("ctrl+d")
+
+
+async def test_verbose_shows_statistics_box_top_right(fake_ollama, workspace):
+    real = {"eval_count": 420, "eval_duration": 10e9, "prompt_eval_count": 3000,
+            "prompt_eval_duration": 6e9, "load_duration": 2e9}
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("list_dir", path=".")], "_stats": real}
+        return {"content": "Done.", "_stats": real}
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause(0.2)
+        box = app.query_one("#stats")
+        assert not box.display                         # hidden unless verbose
+        await type_text(pilot, "/verbose")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert box.display and "waiting for a reply" in str(box.render())
+        await type_text(pilot, "go")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        await pilot.pause(0.1)
+        text = str(box.render())
+        assert "42.0 tok/s" in text and "read 500/s" in text           # 420/10s, 3000/6s
+        assert "in 6.0k · out 840" in text and "rounds  2 · tools 1" in text
+        assert "/ 16.4k" in text and "first token" in text
+        assert len(text.splitlines()) == 5
+        frame, log = app.query_one("#frame"), app.query_one("#log")
+        # top-right corner, floating over the chat without taking space from it
+        assert frame.region.right - 4 <= box.region.right < frame.region.right and box.region.y == frame.region.y + 1
+        assert log.region.width > box.region.width * 2 and log.region.y == box.region.y
+        assert "tok/s" not in "\n".join(str(w.render()) for w in app.query("#log Static"))  # not duplicated in chat
+        await type_text(pilot, "/verbose")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert not box.display
+        await pilot.press("ctrl+d")

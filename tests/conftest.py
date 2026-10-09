@@ -83,9 +83,11 @@ class FakeOllama:
                 text = msg.get("content", "")
                 for i in range(0, len(text), 7):  # stream text in small pieces
                     chunks.append({"message": {"role": "assistant", "content": text[i:i + 7]}, "done": False})
-                chunks.append({"message": {"role": "assistant", "content": "",
-                                           "tool_calls": msg.get("tool_calls", [])},
-                               "done": True, "eval_count": 10, "eval_duration": 1e9})
+                done = {"message": {"role": "assistant", "content": "",
+                                    "tool_calls": msg.get("tool_calls", [])},
+                        "done": True, "eval_count": 10, "eval_duration": 1e9}
+                done.update(msg.get("_stats", {}))   # e.g. prompt_eval_count, load_duration
+                chunks.append(done)
                 self._send("".join(json.dumps(c) + "\n" for c in chunks).encode())
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

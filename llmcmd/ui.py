@@ -43,6 +43,31 @@ class Sink:
     def tool_fail(self, message: str) -> None: ...
     def notice(self, message: str, style: str = "dim") -> None: ...
     def tasks_updated(self, tasks: list[dict]) -> None: ...
+    def stats_updated(self, stats: dict) -> None: ...
+
+
+def _k(n: float | int | None) -> str:
+    if n is None:
+        return "–"
+    return f"{n / 1000:.1f}k" if n >= 1000 else f"{n:.0f}"
+
+
+def stats_lines(stats: dict, model: str = "") -> list[str]:
+    """The five lines of the verbose statistics box."""
+    tps = f"{stats['tps']:.1f} tok/s" if stats.get("tps") else "–"
+    ptps = f"  (read {stats['prompt_tps']:.0f}/s)" if stats.get("prompt_tps") else ""
+    used, cap = stats.get("ctx_used") or 0, stats.get("ctx_max")
+    ctx = f"~{_k(used)} / {_k(cap)}  {min(999, round(100 * used / cap))}%" if cap else f"~{_k(used)}"
+    last = f"{stats['last_secs']:.1f}s" if stats.get("last_secs") is not None else "–"
+    if stats.get("first_token_secs") is not None:
+        last += f" · first token {stats['first_token_secs']:.1f}s"
+    return [
+        f"speed   {tps}{ptps}",
+        f"context {ctx}",
+        f"tokens  in {_k(stats.get('tokens_in', 0))} · out {_k(stats.get('tokens_out', 0))}",
+        f"rounds  {stats.get('rounds', 0)} · tools {stats.get('tool_calls', 0)}",
+        f"last    {last}",
+    ]
 
 
 def task_lines(tasks: list[dict]) -> list[str]:
@@ -114,6 +139,9 @@ class ConsoleSink(Sink):
 
     def notice(self, message: str, style: str = "dim") -> None:
         print({"warn": warn, "error": red}.get(style, dim)("\n" + message))
+
+    def stats_updated(self, stats: dict) -> None:
+        pass  # plain mode prints speed after each reply in verbose mode (see Agent.ask)
 
     def tasks_updated(self, tasks: list[dict]) -> None:
         if tasks:

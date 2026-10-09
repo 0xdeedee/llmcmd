@@ -256,8 +256,13 @@ class PromptArea(TextArea):
 class TuiSink(ui.Sink):
     """Agent output → widgets. Called from the worker thread."""
 
+    has_stats_panel = True   # speed etc. go to the statistics box, not into the chat
+
     def __init__(self, app: "LlmcmdApp") -> None:
         self.app = app
+
+    def stats_updated(self, stats: dict) -> None:
+        self._ui(self.app.update_stats, stats)
 
     def _ui(self, fn, *a):
         self.app.call_from_thread(fn, *a)
@@ -305,6 +310,7 @@ class LlmcmdApp(App):
     Screen { background: $background; }
     #frame {
         height: 1fr;
+        layers: base over;
         border: round $accent;
         border-title-color: $accent;
         border-title-style: bold;
@@ -312,6 +318,12 @@ class LlmcmdApp(App):
         padding: 0 1;
     }
     #log { height: 1fr; scrollbar-size-vertical: 1; }
+    #stats {
+        layer: over; dock: right; width: 40; height: 7; margin-right: 1;
+        border: round $accent 60%; border-title-color: $accent; border-title-align: right;
+        background: $surface; color: $text; padding: 0 1; display: none;
+    }
+    #stats.on { display: block; }
     #log > Static { width: 1fr; }
     .user { margin-top: 1; text-style: bold; }
     .reply-head { margin-top: 1; color: $accent; }
@@ -372,6 +384,7 @@ class LlmcmdApp(App):
         self._reply_text = ""
         self._pending_perm = None
         self._shown_plan_size = 0
+        self._last_stats: dict = {}
         self._spin_label = "thinking"
         self._spin_i = 0
         self._spin_t0 = 0.0
@@ -382,6 +395,7 @@ class LlmcmdApp(App):
     def compose(self) -> ComposeResult:
         with Vertical(id="frame"):
             yield VerticalScroll(id="log")
+            yield Static(id="stats")
             yield Static(id="spinner")
             with Horizontal(id="inputbar"):
                 yield Static("$> ", id="prompt-sign")
@@ -391,6 +405,7 @@ class LlmcmdApp(App):
     def on_mount(self) -> None:
         self.theme = "tokyo-night" if "tokyo-night" in self.available_themes else self.theme
         self._spin_timer = self.set_interval(0.08, self._spin_tick, pause=True)
+        self.update_stats(dict(self.agent.stats))
         if self._start_in_select:
             self.call_after_refresh(self.action_toggle_select_mode)
         self._set_status()
@@ -425,6 +440,29 @@ class LlmcmdApp(App):
             frame.border_subtitle = f" {status or 'ready'} · {tasks}/tasks · Esc interrupts "
         else:
             frame.border_subtitle = f" {status or 'ready'} · F2 select mode · /help · Esc interrupts · Ctrl-D quits "
+
+    def update_stats(self, stats: dict) -> None:
+        """The statistics box (top-right corner), visible in verbose mode."""
+        self._last_stats = stats
+        box = self.query_one("#stats", Static)
+        box.set_class(self.agent.verbose, "on")
+        if not self.agent.verbose:
+            return
+        box.border_title = f" {self.agent.model or 'stats'} "
+        if not stats.get("rounds"):
+            lines = ["speed   –", f"context ~{ui._k(stats.get('ctx_used') or self.agent._tokens())}"
+                     + (f" / {ui._k(stats['ctx_max'])}" if stats.get("ctx_max") else ""),
+                     "tokens  –", "rounds  0 · tools 0", "last    waiting for a reply"]
+        else:
+            lines = ui.stats_lines(stats)
+        t = Text()
+        for i, line in enumerate(lines):
+            label, _, value = line.partition(" ")
+            t.append(f"{label:<8}", style="dim")
+            t.append(value.strip())
+            if i < len(lines) - 1:
+                t.append("\n")
+        box.update(t)
 
     def set_tasks(self, tasks: list[dict]) -> None:
         new_plan = len(tasks) != self._shown_plan_size
@@ -543,6 +581,7 @@ class LlmcmdApp(App):
         choice = await self.push_screen_wait(ModelScreen(models, default, self.client.host))
         if choice:
             self.agent.model = choice
+            self.update_stats(self._last_stats)
             self.save_config(last_model=choice)
             self.add_line(Text(f"Model: {choice}", style="dim"), "notice")
         elif startup:
@@ -620,6 +659,7 @@ class LlmcmdApp(App):
                 m = pref[0] if len(pref) == 1 else None
             if m:
                 a.model = m
+                self.update_stats(self._last_stats)
                 self.save_config(last_model=m)
                 self._set_status()
                 say(f"Model: {m}")
@@ -659,7 +699,9 @@ class LlmcmdApp(App):
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
         elif cmd == "/verbose":
             a.verbose = not a.verbose
-            say(f"verbose={'on' if a.verbose else 'off'}")
+            self.update_stats(self._last_stats)
+            say(f"verbose={'on' if a.verbose else 'off'}"
+                + (": statistics in the top-right corner, full tool output in the chat" if a.verbose else ""))
         else:
             say(f"Unknown command {cmd}. Type /help.", "red")
 
