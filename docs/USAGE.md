@@ -85,6 +85,8 @@ Watch what happens:
 
 The spinner above the input shows what's going on: *thinking*, *writing*, or *running read_file*, with a seconds counter. The very first answer can take a minute while Ollama loads the model into memory.
 
+For jobs with several steps, the model first writes a short **plan**, shown once in the chat as `▣ Plan`. The **bottom line of the frame** then counts along, for example `task 2 of 6 completed · now: Write tests/test_led.c`. Type `/tasks` to see the whole list.
+
 **③ Ask for a change:**
 
 ```
@@ -305,6 +307,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/models` | List installed models |
 | `/copy`, `/copy all` | Copy the last answer, or everything |
 | `/select` | Toggle select mode |
+| `/tasks` | Show the model's plan and progress |
 | `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |

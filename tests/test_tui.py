@@ -138,3 +138,45 @@ async def test_select_mode_releases_mouse_and_copy_command(fake_ollama, workspac
         await pilot.pause(0.1)
         assert "$> hello" in copied[-1] and "Line two." in copied[-1]
         await pilot.press("ctrl+d")
+
+
+async def test_bottom_line_shows_task_progress(fake_ollama, workspace):
+    def plan(*st):
+        return [{"title": t, "status": s} for t, s in zip(["Scan the code", "Write notes", "Run tests"], st)]
+
+    gate = {"n": 0}
+
+    def script(req, n):
+        steps = [
+            {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending"))]},
+            {"tool_calls": [call("update_tasks", tasks=plan("done", "done", "done"))]},
+            {"content": "Finished."},
+        ]
+        return steps[n]
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    seen = []
+    orig = app.set_tasks
+
+    def spy(tasks):
+        orig(tasks)
+        seen.append(app.query_one("#frame").border_subtitle)
+    app.set_tasks = spy
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause(0.2)
+        await type_text(pilot, "do the job")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert "task 1 of 3 completed · now: Write notes" in seen[0]
+        assert "task 3 of 3 completed" in seen[-1]
+        bottom = app.query_one("#frame").border_subtitle
+        assert "task 3 of 3 completed" in bottom and "ready" in bottom
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "▣ Plan" in chat and "Write notes" in chat and "update_tasks" not in chat
+        await type_text(pilot, "/tasks")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "✓ Run tests" in chat
+        await pilot.press("ctrl+d")

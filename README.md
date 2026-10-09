@@ -163,7 +163,9 @@ llmcmd runs full-screen inside a rounded frame:
   - replies start with `◆ model` and are rendered as Markdown
 - **The spinner** above the input shows what's happening, with a seconds counter: *thinking*, *writing*, *running list_dir*, or *waiting for your answer*.
 - **The input box** at the bottom starts with `$>`. It wraps long text and grows upward, up to 10 lines, so everything you type stays visible.
-- **The bottom edge** shows the status and the main keys.
+- **The bottom edge** shows the status and the main keys. During multi-step jobs it also shows progress through the model's plan, for example **`task 3 of 7 completed · now: Run make test`**.
+
+**Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears once in the chat, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
 
 Permission questions and the model picker open as pop-up dialogs.
 
@@ -241,6 +243,7 @@ Type these in the input box:
 | `/copy` | Copy the last reply to the clipboard |
 | `/copy all` | Copy the whole conversation |
 | `/select` | Toggle select mode (same as F2) |
+| `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
 | `/verbose` | Toggle full tool output and speed info |
 | `/exit` | Quit (same as Ctrl-D) |
 
@@ -259,6 +262,7 @@ Type these in the input box:
 | `move_path` | Move or rename | first time |
 | `delete_path` | Delete a file or folder | first time |
 | `run_command` | Run a shell command in the project | first time **for each program** |
+| `update_tasks` | Keep the plan for the current request; drives the "task x of y completed" progress | no |
 
 Files are read and searched in full, with no size or result caps. Shell commands have no time limit by default, and Esc stops them.
 

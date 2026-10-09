@@ -42,6 +42,22 @@ class Sink:
     def tool_ok(self, summary: str, full: str | None) -> None: ...
     def tool_fail(self, message: str) -> None: ...
     def notice(self, message: str, style: str = "dim") -> None: ...
+    def tasks_updated(self, tasks: list[dict]) -> None: ...
+
+
+def task_lines(tasks: list[dict]) -> list[str]:
+    marks = {"done": "✓", "in_progress": "▸", "pending": "·"}
+    return [f"{marks[t['status']]} {t['title']}" for t in tasks]
+
+
+def task_summary(tasks: list[dict]) -> str:
+    """'task 3 of 7 completed · now: Write tests' (empty string when there is no plan)."""
+    if not tasks:
+        return ""
+    done = sum(t["status"] == "done" for t in tasks)
+    current = next((t["title"] for t in tasks if t["status"] == "in_progress"), None)
+    s = f"task {done} of {len(tasks)} completed"
+    return s + (f" · now: {current}" if current and done < len(tasks) else "")
 
 
 class ConsoleSink(Sink):
@@ -98,3 +114,9 @@ class ConsoleSink(Sink):
 
     def notice(self, message: str, style: str = "dim") -> None:
         print({"warn": warn, "error": red}.get(style, dim)("\n" + message))
+
+    def tasks_updated(self, tasks: list[dict]) -> None:
+        if tasks:
+            print(cyan("\n▣ " + task_summary(tasks)))
+            for line in task_lines(tasks):
+                print(dim("   " + line))

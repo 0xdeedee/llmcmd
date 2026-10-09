@@ -24,6 +24,7 @@ HELP = """Commands:
   /tools              list tools the model can use
   /perms              show remembered permissions
   /reset-perms        forget all remembered permissions
+  /tasks              show the model's task list and progress
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
   /exit               quit (or Ctrl-D)
@@ -228,6 +229,12 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
             elif cmd == "/reset-perms":
                 agent.perms.reset()
                 print(ui.dim("Permissions reset."))
+            elif cmd == "/tasks":
+                if agent.tasks:
+                    print(ui.cyan(ui.task_summary(agent.tasks)))
+                    print("\n".join("  " + l for l in ui.task_lines(agent.tasks)))
+                else:
+                    print(ui.dim("No task list yet. The model creates one for requests with several steps."))
             elif cmd == "/verbose":
                 agent.verbose = not agent.verbose
                 print(ui.dim(f"verbose={'on' if agent.verbose else 'off'}"))

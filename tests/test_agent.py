@@ -172,3 +172,55 @@ def test_other_server_errors_are_not_swallowed(fake_ollama, workspace):
     with pytest.raises(OllamaError, match="out of memory"):
         agent.ask("hi")
     assert not agent.text_tools
+
+
+def test_task_list_tracks_progress(fake_ollama, workspace):
+    plan = lambda *st: [{"title": t, "status": s} for t, s in zip(["Find TODOs", "Write TODO.md", "Check it"], st)]  # noqa: E731
+
+    def script(req, n):
+        steps = [
+            {"tool_calls": [call("update_tasks", tasks=plan("in_progress", "pending", "pending")),
+                            call("search_text", query="TODO")]},
+            {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending")),
+                            call("write_file", path="TODO.md", content="- blink\n")]},
+            # models sometimes send the list as a JSON string and use their own status words
+            {"tool_calls": [call("update_tasks", tasks=json.dumps(plan("completed", "Completed", "doing")))]},
+            {"tool_calls": [call("update_tasks", tasks=plan("done", "done", "done"))]},
+            {"content": "All done."},
+        ]
+        return steps[n]
+
+    import json
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    seen = []
+    sink.tasks_updated = lambda tasks: seen.append((agent.task_progress(), [t["status"] for t in tasks]))
+    assert agent.ask("collect the TODOs") == "All done."
+    assert [s[0] for s in seen] == [(0, 3, "Find TODOs"), (1, 3, "Write TODO.md"),
+                                    (2, 3, "Check it"), (3, 3, None)]
+    # the bookkeeping call is not shown as a tool line; real work still is
+    assert ("call", "update_tasks") not in sink.events and ("call", "search_text") in sink.events
+    # the model gets a short confirmation back
+    tool_msgs = [m for m in server.requests[1]["messages"] if m["role"] == "tool"]
+    assert tool_msgs[0]["content"] == "Task list saved: 0 of 3 done. Current: Find TODOs."
+    # the prompt asks for a plan on multi-step work
+    assert "update_tasks" in server.requests[0]["messages"][0]["content"]
+    # a finished plan is cleared when the next request starts
+    server.script = lambda req, n: {"content": "hi"}
+    agent.ask("thanks")
+    assert agent.tasks == [] and seen[-1] == ((0, 0, None), [])
+
+
+def test_bad_task_lists_are_reported_to_the_model(fake_ollama, workspace):
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks="not json")]}
+        if n == 1:
+            assert "must be a list" in req["messages"][-1]["content"]
+            return {"tool_calls": [call("update_tasks", tasks=[])]}
+        assert "empty" in req["messages"][-1]["content"]
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    assert agent.ask("x") == "ok" and agent.tasks == []

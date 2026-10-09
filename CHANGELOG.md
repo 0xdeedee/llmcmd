@@ -13,6 +13,7 @@ All notable changes to llmcmd are listed here. The format follows
   - Esc and `--timeout` kill the remote command's whole process group; dropped connections reconnect automatically
   - Plain-text searches run as one `grep` on the host; regex searches keep Python's regex semantics
 - **Remote Ollama servers** (`--server NAME`): ip and port from the hosts file, with optional username/password (HTTP Basic, for servers behind a reverse proxy), `https`, and per-server `model` and `ctx`
+- **Task progress on the bottom line**: for multi-step requests, the model keeps a plan with the new `update_tasks` tool. The frame's bottom line shows `task 3 of 7 completed · now: …`, the plan appears once in the chat, `/tasks` shows the full list, and plain mode prints the progress
 - **Hosts file** `~/.llmcmd/hosts.toml` with `[hosts.*]`, `[servers.*]` and `[defaults]`:
   - `--init-config` writes a commented template, and `--list-hosts` shows the entries without passwords
   - `--config FILE` reads another file

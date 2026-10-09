@@ -38,6 +38,7 @@ HELP = """\
 /select           toggle select mode (same as F2)
 /copy             copy the last reply to the clipboard
 /copy all         copy the whole conversation
+/tasks            show the model's task list (progress is on the bottom line)
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
 /exit             quit (or Ctrl-D)
@@ -277,6 +278,9 @@ class TuiSink(ui.Sink):
     def reply_end(self) -> None:
         self._ui(self.app.reply_end)
 
+    def tasks_updated(self, tasks: list[dict]) -> None:
+        self._ui(self.app.set_tasks, tasks)
+
     def tool_call(self, name: str, args: str) -> None:
         self._ui(self.app.spin_label, f"running {name}")
         self._ui(self.app.add_line, Text.assemble(("▸ ", "cyan"), (name, "bold cyan"), (f"({args})", "dim")), "tool")
@@ -367,6 +371,7 @@ class LlmcmdApp(App):
         self._reply: Static | None = None
         self._reply_text = ""
         self._pending_perm = None
+        self._shown_plan_size = 0
         self._spin_label = "thinking"
         self._spin_i = 0
         self._spin_t0 = 0.0
@@ -409,11 +414,25 @@ class LlmcmdApp(App):
         frame = self.query_one("#frame")
         model = self.agent.model or "no model"
         frame.border_title = f" llmcmd ── {model} ── {self.agent.ws.display()} "
+        tasks = ui.task_summary(self.agent.tasks)
+        if tasks:
+            room = max(20, self.size.width - len(status or "ready") - 30)
+            tasks = (tasks if len(tasks) <= room else tasks[:room - 1] + "…") + " · "
         if self.select_mode:
-            frame.border_subtitle = (f" {status or 'ready'} · SELECT MODE: drag to mark, Cmd-C copies"
-                                     f" · PgUp/PgDn scroll · F2 back ")
+            frame.border_subtitle = (f" {status or 'ready'} · {tasks}SELECT MODE: drag to mark, Cmd-C copies"
+                                     f" · F2 back ")
+        elif tasks:
+            frame.border_subtitle = f" {status or 'ready'} · {tasks}/tasks · Esc interrupts "
         else:
             frame.border_subtitle = f" {status or 'ready'} · F2 select mode · /help · Esc interrupts · Ctrl-D quits "
+
+    def set_tasks(self, tasks: list[dict]) -> None:
+        new_plan = len(tasks) != self._shown_plan_size
+        self._shown_plan_size = len(tasks)
+        if tasks and new_plan:   # show the plan once in the chat when it's created or grows
+            self.add_line(Text("▣ Plan\n" + "\n".join("  " + l for l in ui.task_lines(tasks)), style="cyan"),
+                          "notice")
+        self._set_status()
 
     # ------------------------------------------------------------------ spinner
     def spin_start(self) -> None:
@@ -581,6 +600,8 @@ class LlmcmdApp(App):
             say(HELP, "")
         elif cmd == "/clear":
             a.reset()
+            self._shown_plan_size = 0
+            self._set_status()
             self._chat().remove_children()
             self.transcript.clear()
             self.last_reply = ""
@@ -617,6 +638,11 @@ class LlmcmdApp(App):
         elif cmd == "/reset-perms":
             a.perms.reset()
             say("Permissions reset.")
+        elif cmd == "/tasks":
+            if a.tasks:
+                say(ui.task_summary(a.tasks) + "\n" + "\n".join(ui.task_lines(a.tasks)), "")
+            else:
+                say("No task list yet. The model creates one for requests with several steps.")
         elif cmd == "/select":
             self.action_toggle_select_mode()
         elif cmd == "/copy":

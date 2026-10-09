@@ -11,7 +11,7 @@ from datetime import date
 from . import ui
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
-from .tools import Tool, ToolError, Workspace, build_tools, call_tool, command_program
+from .tools import Tool, ToolError, Workspace, _obj, build_tools, call_tool, command_program
 
 SYSTEM_PROMPT = """You are llmcmd, a coding and file-system assistant running in the user's terminal.
 You work inside the workspace root: {root}
@@ -27,6 +27,9 @@ Guidelines:
 - Large tasks are fine: work through them file by file until everything is done; do not stop early to ask.
 - To keep within your context window, llmcmd may replace older tool outputs with a short stub.
   If you need that content again, just call the tool again.
+- For any request that takes several steps, FIRST call update_tasks with a short plan
+  (3-10 concrete steps), then keep it current: mark a step "in_progress" when you start it
+  and "done" when it's finished, and add steps you discover. The user sees the progress.
 - When done, reply with a short summary of what you did. Be concise.
 
 Top level of the workspace:
@@ -153,6 +156,18 @@ class Agent:
         self.ws = ws
         self.perms = perms
         self.tools = build_tools(ws)
+        self.tasks: list[dict] = []   # the model's plan: [{"title", "status": pending|in_progress|done}]
+        self.tools["update_tasks"] = Tool(
+            "update_tasks",
+            "Create or update your task list for the current request (shown to the user as progress). "
+            "Always send the COMPLETE list. status is one of: pending, in_progress, done.",
+            _obj({"tasks": {"type": "array", "description": "All tasks, in order",
+                            "items": {"type": "object",
+                                      "properties": {"title": {"type": "string"},
+                                                     "status": {"type": "string",
+                                                                "enum": ["pending", "in_progress", "done"]}},
+                                      "required": ["title", "status"]}}}, ["tasks"]),
+            self._update_tasks, "read")
         self.num_ctx = num_ctx
         self.options = {"num_ctx": num_ctx} if num_ctx else None
         self.max_steps = max_steps  # 0 = unlimited
@@ -169,6 +184,7 @@ class Agent:
         self.reset()
 
     def reset(self) -> None:
+        self.tasks = []
         try:
             listing = self.ws.list_dir(".")
         except Exception:
@@ -212,6 +228,12 @@ class Agent:
             f"{k}=<{len(v)} chars>" if k in ("content", "old_text", "new_text") and isinstance(v, str)
             else f"{k}={ui.short(repr(v), 60)}"
             for k, v in args.items())
+        if name == "update_tasks":
+            # bookkeeping, not work: the progress display replaces the usual tool lines
+            try:
+                return call_tool(tool, args)
+            except ToolError as e:
+                return f"Error: {e}"
         out = self.sink
         out.tool_call(name, arg_str)
 
@@ -379,16 +401,58 @@ class Agent:
         text = (f"[llmcmd progress note] {self._dropped_rounds} earlier tool rounds were removed from this "
                 f"conversation to fit the context window. Files changed so far ({len(files)}): "
                 f"{listing or 'none'}. Continue the task from where you are; don't redo finished work.")
+        if self.tasks:
+            marks = {"done": "[x]", "in_progress": "[>]", "pending": "[ ]"}
+            text += " Your task list: " + "; ".join(f"{marks[t['status']]} {t['title']}" for t in self.tasks)
         if self._note is None or self._note not in self.messages:
             self._note = {"role": "system", "content": text}
             self.messages.insert(1, self._note)
         else:
             self._note["content"] = text
 
+    # ------------------------------------------------------------------ task list
+    _STATUS = {"done": "done", "completed": "done", "complete": "done", "finished": "done", "x": "done",
+               "in_progress": "in_progress", "in progress": "in_progress", "active": "in_progress",
+               "doing": "in_progress", "current": "in_progress", "started": "in_progress"}
+
+    def _update_tasks(self, tasks) -> str:
+        if isinstance(tasks, str):  # some models send the list as a JSON string
+            try:
+                tasks = json.loads(tasks)
+            except ValueError:
+                raise ToolError("tasks must be a list of {title, status} objects")
+        if not isinstance(tasks, list):
+            raise ToolError("tasks must be a list of {title, status} objects")
+        clean = []
+        for t in tasks:
+            if isinstance(t, str):
+                t = {"title": t}
+            if not isinstance(t, dict) or not str(t.get("title", "")).strip():
+                continue
+            status = self._STATUS.get(str(t.get("status", "pending")).strip().lower(), "pending")
+            clean.append({"title": str(t["title"]).strip(), "status": status})
+        if not clean:
+            raise ToolError("the task list is empty; send at least one {title, status}")
+        self.tasks = clean
+        self.sink.tasks_updated(list(clean))
+        done = sum(t["status"] == "done" for t in clean)
+        current = next((t["title"] for t in clean if t["status"] == "in_progress"), None)
+        return (f"Task list saved: {done} of {len(clean)} done."
+                + (f" Current: {current}." if current else ""))
+
+    def task_progress(self) -> tuple[int, int, str | None]:
+        """(done, total, title of the task in progress) for status displays."""
+        done = sum(t["status"] == "done" for t in self.tasks)
+        current = next((t["title"] for t in self.tasks if t["status"] == "in_progress"), None)
+        return done, len(self.tasks), current
+
     # ------------------------------------------------------------------ main loop
     def ask(self, text: str) -> str:
         out = self.sink
         self.cancel.clear()
+        if self.tasks and all(t["status"] == "done" for t in self.tasks):
+            self.tasks = []               # a finished plan doesn't carry over to the next request
+            out.tasks_updated([])
         self.messages.append({"role": "user", "content": text})
         final = ""
         steps = itertools.count() if not self.max_steps else range(self.max_steps)
