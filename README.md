@@ -179,10 +179,14 @@ llmcmd runs full-screen inside a rounded frame:
 │ · Move the clock setup into src/clo…│
 │ · Add unit tests for each module    │
 │ · Update the Makefile               │
+│ · Run make test and fix failures    │
+│ · Update the README                 │
+│                                     │
+│ ███████░░░░░░░░░░░░░░░░░░░  2/8 25% │
 ╰──────────────────── /planbox hides ─╯
 ```
 
-It shows the request, finished steps (`✓`, green), the running step (`▸`, highlighted) and pending steps (`·`). The box shows 15 lines; longer plans get a scrollbar. Scroll with the mouse wheel over the box, and whenever the next step starts, the box scrolls to keep it in view. The box keeps showing the last plan after the work is done, and at startup it shows the plan saved from the previous session. The chat leaves room for it, and it hides itself when the window is narrower than 90 columns. `/planbox` hides or shows it (remembered). Without the box, the plan appears once in the chat instead, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
+It shows the request, finished steps (`✓`, green), the running step (`▸`, highlighted) and pending steps (`·`), with a progress bar along the bottom edge. The box always uses the full height of the chat area, down to the input line, and adjusts when the input box grows. Plans longer than that get a scrollbar: scroll with the mouse wheel over the box, and whenever the next step starts, the box scrolls to keep it in view. The box keeps showing the last plan after the work is done, and at startup it shows the plan saved from the previous session. The chat leaves room for it, and it hides itself when the window is narrower than 90 columns. `/planbox` hides or shows it (remembered). Without the box, the plan appears once in the chat instead, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
 
 **Plans are saved to disk and can be resumed.** For a request of 200 characters or more, or one with three or more lines, llmcmd asks the model to start with a plan, and reminds it once if it skips it. The plan is written to `.llmcmd/plan.md` in the project folder, and rewritten after every step and every changed file:
 

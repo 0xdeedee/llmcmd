@@ -172,6 +172,15 @@ class PermissionScreen(ModalScreen[tuple[str, str]]):
 
 
 # ---------------------------------------------------------------------------- input with history
+class ChatLog(VerticalScroll):
+    """The chat. Tells the app when its height changes, so the plan box can match it."""
+
+    def on_resize(self, event: events.Resize) -> None:
+        fit = getattr(self.app, "_fit_side", None)
+        if fit and self.app.query("#side"):
+            fit()
+
+
 class PromptArea(TextArea):
     """Growing, word-wrapping input box.
 
@@ -310,7 +319,6 @@ class TuiSink(ui.Sink):
 # ---------------------------------------------------------------------------- app
 class LlmcmdApp(App):
     TITLE = "llmcmd"
-    PLAN_BOX_ROWS = 15                            # rows inside the plan box before it scrolls
     CSS = """
     Screen { background: $background; }
     #frame {
@@ -323,16 +331,17 @@ class LlmcmdApp(App):
         padding: 0 1;
     }
     #log { height: 1fr; scrollbar-size-vertical: 1; }
-    #side { layer: over; dock: right; width: 40; height: auto; margin-right: 1; display: none; }
+    #side { layer: over; dock: right; width: 40; height: 7; margin-right: 1; display: none; }
     #side.on { display: block; }
     #stats, #planbox {
         width: 40; border: round $accent 60%; border-title-color: $accent; border-title-align: right;
         background: $surface; color: $text; padding: 0 1; display: none;
     }
     #stats { height: 7; }
-    #planbox { height: auto; max-height: 17; border-subtitle-color: $text-muted; border-subtitle-align: right;
-               scrollbar-size-vertical: 1; overflow-x: hidden; }
+    #planbox { height: 1fr; border-subtitle-color: $text-muted; border-subtitle-align: right; }
+    #planscroll { height: 1fr; scrollbar-size-vertical: 1; overflow-x: hidden; }
     #plantext { width: 1fr; height: auto; }
+    #planbar { height: 1; margin-top: 1; }
     #stats.on, #planbox.on { display: block; }
     #log.side-room { padding-right: 41; }   /* the tall plan box gets its own column */
     #log > Static { width: 1fr; }
@@ -409,11 +418,13 @@ class LlmcmdApp(App):
     # ------------------------------------------------------------------ layout
     def compose(self) -> ComposeResult:
         with Vertical(id="frame"):
-            yield VerticalScroll(id="log")
+            yield ChatLog(id="log")
             with Vertical(id="side"):
                 yield Static(id="stats")
-                with VerticalScroll(id="planbox"):
-                    yield Static(id="plantext")
+                with Vertical(id="planbox"):
+                    with VerticalScroll(id="planscroll"):
+                        yield Static(id="plantext")
+                    yield Static(id="planbar")
             yield Static(id="spinner")
             with Horizontal(id="inputbar"):
                 yield Static("$> ", id="prompt-sign")
@@ -475,10 +486,23 @@ class LlmcmdApp(App):
         plan = self.query_one("#planbox").has_class("on")
         self.query_one("#side").set_class(stats or plan, "on")
         self.query_one("#log").set_class(plan, "side-room")
+        self._fit_side()
+
+    def _fit_side(self) -> None:
+        """With the plan box on, the right-hand column runs the full height of the chat area,
+        so the plan box gets all the room there is (it follows a growing input box too)."""
+        side = self.query_one("#side")
+        if self.query_one("#planbox").has_class("on"):
+            h = self.query_one("#log").size.height
+            if h and side.styles.height != h:
+                side.styles.height = h
+        else:
+            side.styles.height = 7
 
     def update_plan_box(self, width: int | None = None) -> None:
         """The plan box under the statistics box: the last plan, with done, running and pending steps."""
-        box = self.query_one("#planbox", VerticalScroll)
+        box = self.query_one("#planbox", Vertical)
+        scroll = self.query_one("#planscroll", VerticalScroll)
         tasks, request = self._plan_view
         wide = (width or self.size.width) >= 90   # on narrow terminals the chat needs the room
         box.set_class(bool(tasks) and self.show_plan_box and wide, "on")
@@ -487,10 +511,7 @@ class LlmcmdApp(App):
             return
         done = sum(t["status"] == "done" for t in tasks)
         box.border_title = " plan ✓ " if done == len(tasks) else f" plan {done}/{len(tasks)} "
-        rows = len(tasks) + (1 if request else 0)
-        scrolls = rows > self.PLAN_BOX_ROWS
-        box.border_subtitle = " wheel scrolls · /planbox hides " if scrolls else " /planbox hides "
-        width = 35 if scrolls else 36            # the scrollbar takes a column
+        width = 35                               # leaves a column for the scrollbar
         t = Text()
         if request:
             r = " ".join(request.split())
@@ -505,14 +526,21 @@ class LlmcmdApp(App):
             if i < len(tasks) - 1:
                 t.append("\n")
         self.query_one("#plantext", Static).update(t)
+        self.query_one("#planbar", Static).update(ui.progress_bar(done, len(tasks), 36))
         # follow the work: when another step starts, scroll it into view (a couple of done steps above it)
         cur = next((i for i, x in enumerate(tasks) if x["status"] == "in_progress"),
                    next((i for i, x in enumerate(tasks) if x["status"] != "done"), len(tasks) - 1))
         key = (len(tasks), cur, request)
-        if scrolls and key != self._plan_follow:
+        if key != self._plan_follow:
             self._plan_follow = key
             line = cur + (1 if request else 0)
-            self.call_after_refresh(box.scroll_to, y=max(0, line - 2), animate=False)
+            self.call_after_refresh(scroll.scroll_to, y=max(0, line - 2), animate=False)
+        self.call_after_refresh(self._plan_subtitle)
+
+    def _plan_subtitle(self) -> None:
+        box, scroll = self.query_one("#planbox"), self.query_one("#planscroll", VerticalScroll)
+        box.border_subtitle = (" wheel scrolls · /planbox hides " if scroll.max_scroll_y > 0
+                               else " /planbox hides ")
 
     def update_stats(self, stats: dict) -> None:
         """The statistics box (top-right corner), visible in verbose mode."""

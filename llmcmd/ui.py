@@ -177,3 +177,16 @@ def plan_view(saved: dict | None, path) -> str:
 
 PLAN_ICONS = {"done": "✓", "in_progress": "▸", "pending": "·"}
 
+
+
+def progress_bar(done: int, total: int, width: int = 36):
+    """A one-line bar for the plan box: filled blocks for finished steps, then the count."""
+    from rich.text import Text
+    label = f"  {done}/{total} {round(100 * done / total) if total else 0}%"
+    cells = max(4, width - len(label))
+    full = round(cells * done / total) if total else 0
+    bar = Text()
+    bar.append("█" * full, style="green")
+    bar.append("░" * (cells - full), style="dim")
+    bar.append(label, style="bold" if total and done == total else "")
+    return bar

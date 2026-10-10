@@ -330,10 +330,12 @@ async def test_plan_box_shows_last_plan_under_the_stats(fake_ollama, workspace):
         assert "Split src/main.c" in mid
         assert "✓ Read src/main.c" in mid and "▸ Create led module" in mid and "· Update README" in mid
         assert box.display and str(box.border_title).strip() == "plan ✓"
+        assert str(app.query_one("#planbar").render()).endswith("5/5 100%") and "░" not in str(app.query_one("#planbar").render())
         chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
         assert "▣ Plan" not in chat                              # the box shows it; no copy in the chat
-        # directly under the statistics box, same right edge
+        # directly under the statistics box, same right edge, down to the bottom of the chat
         assert box.region.y == stats.region.bottom and box.region.right == stats.region.right
+        assert box.region.bottom == log.region.bottom
         assert log.region.width - log.content_region.width >= box.region.width   # chat keeps clear of it
         # the last plan stays after a later request without one
         await type_text(pilot, "thanks")
@@ -353,26 +355,40 @@ async def test_plan_box_shows_saved_plan_at_startup_and_hides_when_narrow(fake_o
     PlanStore(workspace / ".llmcmd").save({
         "request": "Port the firmware", "status": "stopped", "started": "x", "changed_files": [],
         "tasks": [{"title": f"Step {i}", "status": "done" if i < 9 else "in_progress" if i == 9 else "pending"}
-                  for i in range(20)]})
+                  for i in range(40)]})
     server = fake_ollama(lambda req, n: {"content": "ok"})
     app, agent = make_app(server.url, workspace, model="qwen3:32b")
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.pause(0.2)
         box = app.query_one("#planbox")
         text = str(app.query_one("#plantext").render())
-        assert box.display and str(box.border_title).strip() == "plan 9/20"
-        assert "▸ Step 9" in text and "· Step 19" in text and "✓ Step 0" in text   # every step, no trimming
-        assert box.region.height == app.PLAN_BOX_ROWS + 2 and "wheel scrolls" in str(box.border_subtitle)
+        assert box.display and str(box.border_title).strip() == "plan 9/40"
+        assert "▸ Step 9" in text and "· Step 39" in text and "✓ Step 0" in text   # every step, no trimming
+        log, scroll = app.query_one("#log"), app.query_one("#planscroll")
+        # full height: from the top of the chat area down to its bottom
+        assert box.region.y == log.region.y and box.region.bottom == log.region.bottom
+        assert "wheel scrolls" in str(box.border_subtitle)
+        bar = str(app.query_one("#planbar").render())
+        assert bar.startswith("█") and "░" in bar and bar.endswith("9/40 22%")
+        assert bar.count("█") == round((36 - len("  9/40 22%")) * 9 / 40)
         # scrolled so the running step is in view, with a couple of done steps above it
         line = 9 + 1                                               # the request line comes first
-        assert box.max_scroll_y > 0 and box.scroll_y > 0
-        assert box.scroll_y <= line - 2 < line < box.scroll_y + app.PLAN_BOX_ROWS
-        before = box.scroll_y
+        assert scroll.max_scroll_y > 0 and scroll.scroll_y > 0
+        assert scroll.scroll_y <= line - 2 < line < scroll.scroll_y + scroll.size.height
+        before = scroll.scroll_y
         from textual import events
         for _ in range(3):                                         # three clicks of the mouse wheel
-            await pilot._post_mouse_events([events.MouseScrollUp], box, offset=(5, 5))
+            await pilot._post_mouse_events([events.MouseScrollUp], scroll, offset=(5, 5))
         await pilot.pause(0.3)
-        assert box.scroll_y < before                               # the mouse wheel scrolls it
+        assert scroll.scroll_y < before                            # the mouse wheel scrolls it
+        # a growing input box makes the chat shorter, and the plan box follows
+        tall = log.region.height
+        await type_text(pilot, "word " * 60)
+        await pilot.pause(0.3)
+        assert box.region.bottom == log.region.bottom and log.region.height < tall
+        app.query_one("#prompt").value = ""
+        await pilot.pause(0.3)
+        assert box.region.bottom == log.region.bottom
         await pilot.resize_terminal(80, 34)
         await pilot.pause(0.2)
         assert not box.display
