@@ -310,6 +310,7 @@ class TuiSink(ui.Sink):
 # ---------------------------------------------------------------------------- app
 class LlmcmdApp(App):
     TITLE = "llmcmd"
+    PLAN_BOX_ROWS = 15                            # rows inside the plan box before it scrolls
     CSS = """
     Screen { background: $background; }
     #frame {
@@ -329,7 +330,9 @@ class LlmcmdApp(App):
         background: $surface; color: $text; padding: 0 1; display: none;
     }
     #stats { height: 7; }
-    #planbox { height: auto; max-height: 17; border-subtitle-color: $text-muted; border-subtitle-align: right; }
+    #planbox { height: auto; max-height: 17; border-subtitle-color: $text-muted; border-subtitle-align: right;
+               scrollbar-size-vertical: 1; overflow-x: hidden; }
+    #plantext { width: 1fr; height: auto; }
     #stats.on, #planbox.on { display: block; }
     #log.side-room { padding-right: 41; }   /* the tall plan box gets its own column */
     #log > Static { width: 1fr; }
@@ -396,6 +399,7 @@ class LlmcmdApp(App):
         self._last_stats: dict = {}
         self._plan_view: tuple[list[dict], str] = ([], "")   # (steps, request) of the last plan
         self.show_plan_box = bool(load_config().get("plan_box", True))
+        self._plan_follow: tuple | None = None    # which running step the plan box last scrolled to
         self._spin_label = "thinking"
         self._spin_i = 0
         self._spin_t0 = 0.0
@@ -408,7 +412,8 @@ class LlmcmdApp(App):
             yield VerticalScroll(id="log")
             with Vertical(id="side"):
                 yield Static(id="stats")
-                yield Static(id="planbox")
+                with VerticalScroll(id="planbox"):
+                    yield Static(id="plantext")
             yield Static(id="spinner")
             with Horizontal(id="inputbar"):
                 yield Static("$> ", id="prompt-sign")
@@ -473,7 +478,7 @@ class LlmcmdApp(App):
 
     def update_plan_box(self, width: int | None = None) -> None:
         """The plan box under the statistics box: the last plan, with done, running and pending steps."""
-        box = self.query_one("#planbox", Static)
+        box = self.query_one("#planbox", VerticalScroll)
         tasks, request = self._plan_view
         wide = (width or self.size.width) >= 90   # on narrow terminals the chat needs the room
         box.set_class(bool(tasks) and self.show_plan_box and wide, "on")
@@ -482,24 +487,32 @@ class LlmcmdApp(App):
             return
         done = sum(t["status"] == "done" for t in tasks)
         box.border_title = " plan ✓ " if done == len(tasks) else f" plan {done}/{len(tasks)} "
-        box.border_subtitle = " /planbox hides "
-        width = 36
+        rows = len(tasks) + (1 if request else 0)
+        scrolls = rows > self.PLAN_BOX_ROWS
+        box.border_subtitle = " wheel scrolls · /planbox hides " if scrolls else " /planbox hides "
+        width = 35 if scrolls else 36            # the scrollbar takes a column
         t = Text()
         if request:
             r = " ".join(request.split())
             t.append(r if len(r) <= width else r[: width - 1] + "…", style="italic dim")
             t.append("\n")
-        styles = {"done": "green", "in_progress": "bold yellow", "pending": "", "more": "dim"}
-        rows = ui.plan_box_rows(tasks, 12 if request else 13)
-        for i, (status, title) in enumerate(rows):
-            icon = "" if status == "more" else ui.PLAN_ICONS.get(status, "·") + " "
-            line = icon + title
+        styles = {"done": "green dim", "in_progress": "bold yellow", "pending": ""}
+        for i, task in enumerate(tasks):
+            line = ui.PLAN_ICONS.get(task["status"], "·") + " " + task["title"]
             if len(line) > width:
                 line = line[: width - 1] + "…"
-            t.append(line, style=styles.get(status, "") + (" dim" if status == "done" else ""))
-            if i < len(rows) - 1:
+            t.append(line, style=styles.get(task["status"], ""))
+            if i < len(tasks) - 1:
                 t.append("\n")
-        box.update(t)
+        self.query_one("#plantext", Static).update(t)
+        # follow the work: when another step starts, scroll it into view (a couple of done steps above it)
+        cur = next((i for i, x in enumerate(tasks) if x["status"] == "in_progress"),
+                   next((i for i, x in enumerate(tasks) if x["status"] != "done"), len(tasks) - 1))
+        key = (len(tasks), cur, request)
+        if scrolls and key != self._plan_follow:
+            self._plan_follow = key
+            line = cur + (1 if request else 0)
+            self.call_after_refresh(box.scroll_to, y=max(0, line - 2), animate=False)
 
     def update_stats(self, stats: dict) -> None:
         """The statistics box (top-right corner), visible in verbose mode."""

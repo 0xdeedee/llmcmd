@@ -311,7 +311,7 @@ async def test_plan_box_shows_last_plan_under_the_stats(fake_ollama, workspace):
             return {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending",
                                                                     "pending", "pending"))]}
         if n == 1:
-            seen["mid"] = str(app.query_one("#planbox").render())
+            seen["mid"] = str(app.query_one("#plantext").render())
             return {"tool_calls": [call("update_tasks", tasks=plan(*["done"] * 5))]}
         return {"content": "Done."}
 
@@ -339,7 +339,7 @@ async def test_plan_box_shows_last_plan_under_the_stats(fake_ollama, workspace):
         await type_text(pilot, "thanks")
         await pilot.press("enter")
         await wait_idle(pilot, app)
-        assert box.display and "Update README" in str(box.render())
+        assert box.display and "Update README" in str(app.query_one("#plantext").render())
         await type_text(pilot, "/planbox")
         await pilot.press("enter")
         await pilot.pause(0.1)
@@ -359,10 +359,20 @@ async def test_plan_box_shows_saved_plan_at_startup_and_hides_when_narrow(fake_o
     async with app.run_test(size=(120, 34)) as pilot:
         await pilot.pause(0.2)
         box = app.query_one("#planbox")
-        text = str(box.render())
+        text = str(app.query_one("#plantext").render())
         assert box.display and str(box.border_title).strip() == "plan 9/20"
-        assert "▸ Step 9" in text and "earlier step" in text and "more" in text
-        assert len(text.splitlines()) <= 13
+        assert "▸ Step 9" in text and "· Step 19" in text and "✓ Step 0" in text   # every step, no trimming
+        assert box.region.height == app.PLAN_BOX_ROWS + 2 and "wheel scrolls" in str(box.border_subtitle)
+        # scrolled so the running step is in view, with a couple of done steps above it
+        line = 9 + 1                                               # the request line comes first
+        assert box.max_scroll_y > 0 and box.scroll_y > 0
+        assert box.scroll_y <= line - 2 < line < box.scroll_y + app.PLAN_BOX_ROWS
+        before = box.scroll_y
+        from textual import events
+        for _ in range(3):                                         # three clicks of the mouse wheel
+            await pilot._post_mouse_events([events.MouseScrollUp], box, offset=(5, 5))
+        await pilot.pause(0.3)
+        assert box.scroll_y < before                               # the mouse wheel scrolls it
         await pilot.resize_terminal(80, 34)
         await pilot.pause(0.2)
         assert not box.display
