@@ -30,7 +30,8 @@ HELP = """Commands:
   /resume             continue an unfinished plan from an earlier session
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
-  /context [mode]     when the context fills up: compact (default) or drop old messages
+  /context [mode]     what to do with old context: compact (default), drop, or step
+                      (delete each plan step's messages when it's done)
   /exit               quit (or Ctrl-D)
 Multi-line input: end a line with \\ to continue on the next line.
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context."""
@@ -248,10 +249,10 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     _save_config(context_mode=arg)
                     print(ui.dim(f"context mode: {arg}: {CONTEXT_MODES[arg]} (remembered for next time)"))
                 elif arg:
-                    print(ui.red(f"Unknown mode {arg}. Use: /context compact  or  /context drop"))
+                    print(ui.red(f"Unknown mode {arg}. Use: /context compact, /context drop or /context step"))
                 else:
                     print(ui.dim(f"context mode: {agent.context_mode}: {CONTEXT_MODES[agent.context_mode]}\n"
-                                 "Switch with /context compact  or  /context drop"))
+                                 "Switch with /context compact, /context drop or /context step"))
             elif cmd == "/plan":
                 print(ui.plan_view(agent.saved_plan(), agent.plans.md))
             elif cmd == "/resume":
@@ -400,9 +401,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                    help="requests at least this long (or with 3+ lines) start with a plan that is saved to "
                         ".llmcmd/plan.md and kept up to date; 0 turns this off (env LLMCMD_PLAN_MIN, default 200)")
     p.add_argument("--context-mode", choices=sorted(CONTEXT_MODES), default=None,
-                   help="when the context window fills up: 'compact' shrinks old outputs and keeps a progress "
-                        "note (default); 'drop' deletes the oldest messages (env LLMCMD_CONTEXT_MODE; "
-                        "/context switches and remembers it)")
+                   help="what happens to old context: 'compact' shrinks old outputs and keeps a progress "
+                        "note when the window fills up (default); 'drop' deletes the oldest messages; "
+                        "'step' deletes each plan step's tool calls and outputs as soon as the step is done "
+                        "(env LLMCMD_CONTEXT_MODE; /context switches and remembers it)")
     p.add_argument("--no-start", action="store_true",
                    help="don't start Ollama automatically when it isn't running")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")

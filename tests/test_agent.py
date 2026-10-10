@@ -261,3 +261,65 @@ def test_drop_mode_deletes_old_messages_without_notes(fake_ollama, workspace):
     assert not any(m["content"] == "first, unrelated question" for m in last if m["role"] == "user")
     assert len(last) < 2 * rounds
     assert any("deleted" in e[1] and "oldest message" in e[1] for e in sink.events if e[0] == "notice")
+
+
+def test_step_mode_forgets_a_step_when_it_is_done(fake_ollama, workspace):
+    def plan(*st):
+        return [{"title": t, "status": s} for t, s in zip(["Read the code", "Write notes", "Check"], st)]
+
+    def script(req, n):
+        msgs = req["messages"]
+        assert not any(k.startswith("_") for m in msgs for k in m)        # bookkeeping never sent
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=plan("in_progress", "pending", "pending"))]}
+        if n in (1, 2):
+            return {"tool_calls": [call("read_file", path="src/main.c")]}  # work of step 1
+        if n == 3:
+            return {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending"))]}
+        if n == 4:
+            # step 1 is done: its reads are gone, the plan says what's finished
+            assert not any(m["role"] == "tool" and m.get("tool_name") == "read_file" for m in msgs)
+            assert msgs[1]["role"] == "system" and "[x] Read the code" in msgs[1]["content"]
+            assert "[>] Write notes" in msgs[1]["content"]
+            assert any(m["role"] == "user" and m["content"].startswith("summarize") for m in msgs)
+            return {"tool_calls": [call("write_file", path="notes.md", content="notes\n")]}
+        if n == 5:
+            return {"tool_calls": [call("update_tasks", tasks=plan("done", "done", "done"))]}
+        if n == 6:
+            assert not any(m["role"] == "tool" for m in msgs)               # all steps done: all gone
+            return {"content": "Summary: main.c is tiny."}
+        # the next request still sees the earlier answer to the user, but no stale plan note
+        assert any(m["role"] == "assistant" and m.get("content") == "Summary: main.c is tiny." for m in msgs)
+        assert not any("current plan" in (m.get("content") or "") for m in msgs)
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=32768)
+    agent.context_mode = "step"
+    agent.ask("summarize the code and write notes")
+    agent.ask("thanks")
+    notes = [e[1] for e in sink.events if e[0] == "notice" and "done, removed" in e[1]]
+    assert notes and '"Read the code"' in notes[0]
+    assert (workspace / "notes.md").exists()
+
+
+def test_step_mode_falls_back_to_dropping_old_messages(fake_ollama, workspace):
+    (workspace / "data").mkdir()
+    for i in range(10):
+        (workspace / "data" / f"f{i}.txt").write_text(f"line {i}\n" * 300)
+    num_ctx = 8192
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Read everything", "status": "in_progress"}])]}
+        if n < 80:
+            return {"tool_calls": [call("read_file", path=f"data/f{n % 10}.txt")]}
+        return {"content": "done"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=num_ctx)
+    agent.context_mode = "step"
+    assert agent.ask("read every file") == "done"
+    for req in server.requests:
+        assert sum(len(m.get("content") or "") for m in req["messages"]) < num_ctx * Agent.CHARS_PER_TOKEN
+    assert any("deleted" in e[1] and "oldest message" in e[1] for e in sink.events if e[0] == "notice")

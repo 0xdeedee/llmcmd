@@ -197,7 +197,7 @@ The full-screen mode captures the mouse, so there are three ways to copy:
 llmcmd has no step limit, so you can hand it jobs like "go through all 400 files and …". A few things make these go well:
 
 - **Give it a bigger context window.** The context window (`--ctx`) is how much conversation the model can see at once. By default llmcmd uses the model's own `num_ctx` (from its Modelfile), or 16k tokens if it doesn't set one; the chat shows which when you pick the model. For big jobs use `llmcmd --ctx 32768` or `--ctx 65536`, if your RAM allows.
-- **Let it manage its memory.** When the context fills up, llmcmd shrinks older parts of the conversation, and a dim `[context: …]` line shows when it happens. It keeps your task, the latest steps, and a note of every file already changed. You don't need to do anything. If you'd rather have old messages simply deleted (no stubs, no note), type `/context drop`; `/context compact` switches back.
+- **Let it manage its memory.** When the context fills up, llmcmd shrinks older parts of the conversation, and a dim `[context: …]` line shows when it happens. It keeps your task, the latest steps, and a note of every file already changed. You don't need to do anything. If you'd rather have old messages simply deleted (no stubs, no note), type `/context drop`. With `/context step`, everything belonging to a plan step is deleted as soon as that step is done. `/context compact` switches back.
 - **Pick a capable model.** Larger models (32B and up) stay on track much better over long jobs than small ones.
 - **Describe the whole job up front**, including how to know it's done: "…then run the tests and make sure they all pass".
 - **Leave it running.** You can watch the spinner or come back later. Esc stops it any time, and `continue` resumes.
@@ -317,6 +317,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/perms`, `/reset-perms` | Show or forget approvals |
 | `/verbose` | Statistics box (speed, context use, tokens) and full tool output: on by default, toggle is remembered |
 | `/context drop` | Delete old messages when the context fills up, instead of compacting them (`/context compact` switches back) |
+| `/context step` | Delete each plan step's tool calls and outputs as soon as the step is done |
 | `/exit` | Quit |
 
 **Useful options**

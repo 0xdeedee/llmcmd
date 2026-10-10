@@ -161,6 +161,11 @@ def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
     return DEFAULT_CTX, "llmcmd's default"
 
 
+def _wire(m: dict) -> dict:
+    """A message as sent to Ollama: without llmcmd's own bookkeeping keys."""
+    return {k: v for k, v in m.items() if not k.startswith("_")} if any(k.startswith("_") for k in m) else m
+
+
 class Cancelled(KeyboardInterrupt):
     """Raised inside the streaming callback when the user interrupts."""
 
@@ -178,6 +183,8 @@ PLAN_NUDGE = ("[llmcmd: you haven't made a plan yet. Call update_tasks now with 
 CONTEXT_MODES = {
     "compact": "old tool outputs become short stubs, and old rounds are replaced by a progress note",
     "drop": "the oldest messages are deleted outright (no stubs, no progress note)",
+    "step": "each plan step's tool calls and outputs are deleted as soon as the step is done "
+            "(if one step alone fills the context, the oldest messages are deleted)",
 }
 
 
@@ -397,7 +404,7 @@ class Agent:
         high, target = int(self.num_ctx * 0.80), int(self.num_ctx * 0.55)
         if self._tokens() <= high:
             return
-        if self.context_mode == "drop":
+        if self.context_mode in ("drop", "step"):
             self._drop_oldest(high, target)
             return
         before = self._tokens()
@@ -501,17 +508,54 @@ class Agent:
                               f"window; use read_file with start_line/end_line to see this part] ...\n{tail}")
             cut += 1
         if deleted and self.tasks:
-            # the plan is current state, not old history: keep it in view after deleting
-            text = ("[llmcmd] Older messages were deleted to fit the context window. Your current plan "
-                    "(" + "; ".join(f"{planfile.MARKS[t['status']]} {t['title']}" for t in self.tasks) + ")")
-            if self._plan_note is None or self._plan_note not in self.messages:
-                self._plan_note = {"role": "system", "content": text}
-                self.messages.insert(1, self._plan_note)
-            else:
-                self._plan_note["content"] = text
+            self._refresh_plan_note("Older messages were deleted to fit the context window.")
         if deleted or cut:
             what = f"deleted {deleted} oldest message(s)" + (f", trimmed {cut} large output(s)" if cut else "")
             self.sink.notice(f"[context: {what}, ~{before} → ~{self._tokens()} of {self.num_ctx} tokens]", "dim")
+
+    def _adopt_untagged(self, step: str) -> None:
+        """Rounds of this request from before any step was running (looking around, making the
+        plan, a reminder to make one) belong to the first step, and go when it's done."""
+        req = getattr(self, "_request_msg", None)
+        if req is None or req not in self.messages:
+            return
+        for m in self.messages[self.messages.index(req) + 1:]:
+            if "_step" in m:
+                continue
+            if m["role"] == "tool" or (m["role"] == "assistant" and m.get("tool_calls")) \
+                    or (m["role"] == "user" and m.get("content") == PLAN_NUDGE):
+                m["_step"] = step
+
+    def _refresh_plan_note(self, why: str) -> None:
+        """The plan is current state, not old history: keep it in view after deleting messages."""
+        text = (f"[llmcmd] {why} Your current plan: "
+                + "; ".join(f"{planfile.MARKS[t['status']]} {t['title']}" for t in self.tasks)
+                + ". Continue with the next unfinished step; don't redo finished ones.")
+        if self._plan_note is None or self._plan_note not in self.messages:
+            self._plan_note = {"role": "system", "content": text}
+            self.messages.insert(1, self._plan_note)
+        else:
+            self._plan_note["content"] = text
+
+    def _forget_finished_steps(self) -> None:
+        """"step" mode: delete the tool rounds of plan steps that are done. Called at the start of a
+        round, when every earlier round is complete, so a call and its results always go together.
+        Plain text replies (the conversation with the user) are kept."""
+        done = {t["title"] for t in self.tasks if t["status"] == "done"}
+        if not done:
+            return
+        before = self._tokens()
+        gone = [m for m in self.messages if m.get("_step") in done
+                and not (m["role"] == "assistant" and not m.get("tool_calls"))]
+        if not gone:
+            return
+        ids = {id(m) for m in gone}
+        steps = list(dict.fromkeys(m["_step"] for m in gone))
+        self.messages = [m for m in self.messages if id(m) not in ids]
+        self._refresh_plan_note("Messages of finished steps were deleted.")
+        names = ", ".join(f'"{ui.short(s, 40)}"' for s in steps[:3]) + (f" +{len(steps) - 3}" if len(steps) > 3 else "")
+        self.sink.notice(f"[context: step {names} done, removed {len(gone)} message(s), "
+                         f"~{before} → ~{self._tokens()} of {self.num_ctx} tokens]", "dim")
 
     def _update_note(self) -> None:
         files = list(self._changed)
@@ -622,12 +666,15 @@ class Agent:
         if self.tasks and all(t["status"] == "done" for t in self.tasks):
             self.tasks = []               # a finished plan doesn't carry over to the next request
             out.tasks_updated([])
+            if self._plan_note in self.messages:
+                self.messages.remove(self._plan_note)
         if not _resuming:
             self._request = text
             if not self.tasks:
                 self.plan = None          # a new request starts a new plan file
         big = bool(self.plan_min) and not _resuming and (len(text) >= self.plan_min or text.count("\n") >= 2)
-        self.messages.append({"role": "user", "content": text + (PLAN_HINT if big else "")})
+        self._request_msg = {"role": "user", "content": text + (PLAN_HINT if big else "")}
+        self.messages.append(self._request_msg)
         try:
             return self._loop(big)
         finally:
@@ -641,6 +688,8 @@ class Agent:
         nudged = False
         steps = itertools.count() if not self.max_steps else range(self.max_steps)
         for _ in steps:
+            if self.context_mode == "step":
+                self._forget_finished_steps()
             self._fit_context()
             # Stream text out, but hold it back while it looks like the model is
             # writing a tool call as JSON text, so the raw JSON isn't shown.
@@ -672,7 +721,7 @@ class Agent:
                     reply = self.client.chat(self.model, self._text_mode_messages(), tools=None,
                                              options=self.options, on_token=on_token)
                 else:
-                    reply = self.client.chat(self.model, self.messages,
+                    reply = self.client.chat(self.model, [_wire(m) for m in self.messages],
                                              tools=[t.schema() for t in self.tools.values()],
                                              options=self.options, on_token=on_token)
             except OllamaError as e:
@@ -719,6 +768,10 @@ class Agent:
                 tps = stats["eval_count"] / (stats["eval_duration"] / 1e9)
                 out.notice(f"[{stats['eval_count']} tokens, {tps:.1f} tok/s]", "dim")
 
+            step = next((t["title"] for t in self.tasks if t["status"] == "in_progress"), None)
+            if step and calls:
+                reply["_step"] = step          # this round belongs to the step being worked on
+                self._adopt_untagged(step)
             self.messages.append(reply)
             final = reply.get("content", "") or final
             if not calls:
@@ -739,7 +792,8 @@ class Agent:
                     except KeyboardInterrupt:
                         result = "Interrupted by user."
                         out.notice("[interrupted]", "warn")
-                self.messages.append({"role": "tool", "tool_name": name, "content": result})
+                self.messages.append({"role": "tool", "tool_name": name, "content": result,
+                                      **({"_step": step} if step else {})})
                 if name != "update_tasks":
                     self.stats["tool_calls"] += 1
             if remind and not self.tasks:
