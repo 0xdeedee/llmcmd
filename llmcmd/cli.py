@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import REPO_URL, __version__, ui
 from . import config as hostcfg
-from .agent import Agent
+from .agent import CONTEXT_MODES, Agent
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
 from .tools import Workspace
@@ -28,6 +28,7 @@ HELP = """Commands:
   /tasks              show the model's task list and progress
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
+  /context [mode]     when the context fills up: compact (default) or drop old messages
   /exit               quit (or Ctrl-D)
 Multi-line input: end a line with \\ to continue on the next line.
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context."""
@@ -236,6 +237,16 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     print("\n".join("  " + l for l in ui.task_lines(agent.tasks)))
                 else:
                     print(ui.dim("No task list yet. The model creates one for requests with several steps."))
+            elif cmd == "/context":
+                if arg in CONTEXT_MODES:
+                    agent.context_mode = arg
+                    _save_config(context_mode=arg)
+                    print(ui.dim(f"context mode: {arg}: {CONTEXT_MODES[arg]} (remembered for next time)"))
+                elif arg:
+                    print(ui.red(f"Unknown mode {arg}. Use: /context compact  or  /context drop"))
+                else:
+                    print(ui.dim(f"context mode: {agent.context_mode}: {CONTEXT_MODES[agent.context_mode]}\n"
+                                 "Switch with /context compact  or  /context drop"))
             elif cmd == "/verbose":
                 agent.verbose = not agent.verbose
                 _save_config(verbose=agent.verbose)
@@ -363,6 +374,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("-v", "--verbose", action="store_true",
                    help="statistics box and full tool output (on by default; /verbose switches and remembers it)")
     p.add_argument("--no-verbose", action="store_true", help="turn verbose mode off for this run")
+    p.add_argument("--context-mode", choices=sorted(CONTEXT_MODES), default=None,
+                   help="when the context window fills up: 'compact' shrinks old outputs and keeps a progress "
+                        "note (default); 'drop' deletes the oldest messages (env LLMCMD_CONTEXT_MODE; "
+                        "/context switches and remembers it)")
     p.add_argument("--no-start", action="store_true",
                    help="don't start Ollama automatically when it isn't running")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")
@@ -418,6 +433,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         verbose = False
     else:
         verbose = bool(_load_config().get("verbose", True))
+    context_mode = (args.context_mode or os.environ.get("LLMCMD_CONTEXT_MODE", "").strip().lower()
+                    or _load_config().get("context_mode") or "compact")
+    if context_mode not in CONTEXT_MODES:
+        sys.exit(ui.red(f"Unknown context mode {context_mode!r}. Use: {', '.join(sorted(CONTEXT_MODES))}"))
 
     # ---- where the files are
     fs = None
@@ -458,6 +477,7 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     perms = Permissions(ws.state_dir(), auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=verbose)
+    agent.context_mode = context_mode
     if interactive and not use_tui:
         print(ui.dim(f"Context: {agent.num_ctx} tokens ({agent.ctx_source})"))
         preload_model(client, model, agent.num_ctx)

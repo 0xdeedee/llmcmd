@@ -25,7 +25,7 @@ from textual.widgets import Button, Input, Markdown, OptionList, Static, TextAre
 from textual.widgets.option_list import Option
 
 from . import REPO_URL, __version__, ui
-from .agent import Agent
+from .agent import CONTEXT_MODES, Agent
 from .ollama_client import OllamaClient, OllamaError
 
 HELP = """\
@@ -41,6 +41,7 @@ HELP = """\
 /tasks            show the model's task list (progress is on the bottom line)
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
+/context [mode]   when the context fills up: compact (default) or drop old messages
 /exit             quit (or Ctrl-D)
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
 Mouse-drag marks text anywhere in the chat and copies it when you release the button (paste with Cmd-V).
@@ -737,6 +738,16 @@ class LlmcmdApp(App):
                 n = text.count("\n") + 1
                 say(f"Copied {'the whole conversation' if arg == 'all' else 'the last reply'} "
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
+        elif cmd == "/context":
+            if arg in CONTEXT_MODES:
+                a.context_mode = arg
+                self.save_config(context_mode=arg)
+                say(f"context mode: {arg}: {CONTEXT_MODES[arg]} (remembered for next time)")
+            elif arg:
+                say(f"Unknown mode {arg}. Use: /context compact  or  /context drop", "red")
+            else:
+                say(f"context mode: {a.context_mode}: {CONTEXT_MODES[a.context_mode]}\n"
+                    "Switch with /context compact  or  /context drop")
         elif cmd == "/verbose":
             a.verbose = not a.verbose
             self.save_config(verbose=a.verbose)

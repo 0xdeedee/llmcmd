@@ -235,6 +235,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
 | `--no-verbose` | | | Turn verbose mode off for this run |
 | `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running |
+| `--context-mode MODE` | `LLMCMD_CONTEXT_MODE` | `compact` | What happens to old messages when the context fills up: `compact` (stubs and a progress note) or `drop` (deleted outright). See [Big tasks](#big-tasks-and-the-context-window). |
 | `--version`, `-h` | | | Show the version or the help |
 
 Examples:
@@ -264,6 +265,7 @@ Type these in the input box:
 | `/select` | Toggle select mode (same as F2) |
 | `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
+| `/context`, `/context drop`, `/context compact` | Show or switch what happens to old messages when the context fills up. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |
 
 ## What the model can do
@@ -328,6 +330,8 @@ The one real limit is the model's **context window** (`--ctx`). By default it's 
 3. **Progress note:** the oldest finished rounds are removed. A progress note replaces them, listing every file changed so far, so the model doesn't redo work.
 
 Your task and the most recent steps are always kept. A dim `[context: …]` line in the chat shows when this happens.
+
+**Delete instead of compact.** If you'd rather have old data simply deleted, with no stubs or progress note, switch to drop mode with `/context drop` (remembered for next time), `--context-mode drop`, or `LLMCMD_CONTEXT_MODE=drop`. When the context fills up, the oldest messages are then removed outright, including earlier questions and answers, until it's back to about 55% full. llmcmd's instructions, your current request and the newest steps stay. A tool call and its results are always removed together. The model keeps no record of what was deleted, so on long jobs it may redo work it no longer remembers. `/context compact` switches back, and `/context` shows the current mode.
 
 **Tip:** a bigger context means less shrinking and better results on large jobs. Use `--ctx 32768` or `--ctx 65536` if the model and your RAM allow it. The context memory comes on top of the model's own size. To make a size permanent for one model, give it a Modelfile with `PARAMETER num_ctx 32768` (`ollama create mymodel -f Modelfile`): llmcmd picks it up and shows it when you choose the model, as `context 32768 (the model's num_ctx)`.
 
@@ -453,7 +457,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 
 | File | What's in it |
 |---|---|
-| `~/.llmcmd/config.json` | Last model you picked, verbose on/off, and which models need text tool mode |
+| `~/.llmcmd/config.json` | Last model you picked, verbose on/off, context mode, and which models need text tool mode |
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |

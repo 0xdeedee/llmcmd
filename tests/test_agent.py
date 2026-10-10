@@ -224,3 +224,40 @@ def test_bad_task_lists_are_reported_to_the_model(fake_ollama, workspace):
     server = fake_ollama(script)
     agent, sink = make_agent(server.url, workspace)
     assert agent.ask("x") == "ok" and agent.tasks == []
+
+
+def test_drop_mode_deletes_old_messages_without_notes(fake_ollama, workspace):
+    (workspace / "data").mkdir()
+    for i in range(10):
+        (workspace / "data" / f"f{i}.txt").write_text(f"line {i}\n" * 300)
+    rounds, num_ctx = 120, 8192
+
+    def script(req, n):
+        if n == 0:
+            return {"content": "answer to the first question " * 20}
+        if n <= rounds:
+            return {"tool_calls": [call("read_file", path=f"data/f{n % 10}.txt")]}
+        return {"content": "all done"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=num_ctx)
+    agent.ask("first, unrelated question")       # an earlier request that should be forgotten
+    agent.context_mode = "drop"
+    assert agent.ask("process every file") == "all done"
+    budget_chars = num_ctx * Agent.CHARS_PER_TOKEN
+    for req in server.requests[1:]:
+        msgs = req["messages"]
+        assert msgs[0]["role"] == "system"
+        assert [m for m in msgs if m["role"] == "user"][-1]["content"] == "process every file"
+        assert sum(len(m.get("content") or "") for m in msgs) < budget_chars
+        # no stubs or progress notes: what is left is untouched, what is gone is gone
+        assert not any("removed to save context" in (m.get("content") or "") for m in msgs)
+        assert not any("progress note" in (m.get("content") or "") for m in msgs[1:])
+        # every tool result still follows the call it answers
+        for i, m in enumerate(msgs):
+            if m["role"] == "tool":
+                assert msgs[i - 1]["role"] in ("assistant", "tool")
+    last = server.requests[-1]["messages"]
+    assert not any(m["content"] == "first, unrelated question" for m in last if m["role"] == "user")
+    assert len(last) < 2 * rounds
+    assert any("deleted" in e[1] and "oldest message" in e[1] for e in sink.events if e[0] == "notice")

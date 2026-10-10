@@ -241,3 +241,23 @@ async def test_selected_model_is_loaded_right_away(fake_ollama, workspace):
                 break
         assert server.load_requests[1]["model"] == "gpt-oss:20b"
         await pilot.press("ctrl+d")
+
+
+async def test_context_command_switches_and_remembers(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.pause(0.2)
+        assert agent.context_mode == "compact"
+        await type_text(pilot, "/context drop")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert agent.context_mode == "drop"
+        assert cli._load_config()["context_mode"] == "drop"
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "deleted outright" in chat
+        await type_text(pilot, "/context bogus")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert agent.context_mode == "drop"
+        await pilot.press("ctrl+d")

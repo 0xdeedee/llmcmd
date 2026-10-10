@@ -166,6 +166,12 @@ class Cancelled(KeyboardInterrupt):
 
 DEFAULT_CTX = 16384
 
+# what happens to older parts of the conversation when the context window fills up
+CONTEXT_MODES = {
+    "compact": "old tool outputs become short stubs, and old rounds are replaced by a progress note",
+    "drop": "the oldest messages are deleted outright (no stubs, no progress note)",
+}
+
 
 class Agent:
     @property
@@ -214,6 +220,7 @@ class Agent:
                             "load_secs": None, "ctx_used": 0, "ctx_max": num_ctx}
         self.model = model             # also works out the context size (see the setter)
         self.max_steps = max_steps  # 0 = unlimited
+        self.context_mode = "compact"  # when the context fills up: "compact" (stubs + progress note) or "drop"
         self.verbose = verbose
         self.sink = sink or ui.ConsoleSink()
         self.cancel = threading.Event()
@@ -373,6 +380,9 @@ class Agent:
         high, target = int(self.num_ctx * 0.80), int(self.num_ctx * 0.55)
         if self._tokens() <= high:
             return
+        if self.context_mode == "drop":
+            self._drop_oldest(high, target)
+            return
         before = self._tokens()
         old = self.messages[1:-self.KEEP_RECENT] if len(self.messages) > self.KEEP_RECENT + 1 else []
         shrunk = 0
@@ -435,6 +445,47 @@ class Agent:
         if shrunk:
             self.sink.notice(f"[context: shrank {shrunk} old item(s), ~{before} → ~{self._tokens()} of "
                              f"{self.num_ctx} tokens]", "dim")
+
+    def _drop_oldest(self, high: int, target: int) -> None:
+        """"drop" mode: delete the oldest messages outright, with no stubs or progress note.
+        Kept: the system prompt, the current request, and the newest messages. A tool call
+        and its results go together, so no result is left without its call."""
+        before = self._tokens()
+        current = next((m for m in reversed(self.messages) if m["role"] == "user"), None)
+        recent = {id(m) for m in self.messages[-self.KEEP_RECENT:]}
+        deleted = 0
+        while self._tokens() > target:
+            i = next((k for k in range(1, len(self.messages))
+                      if self.messages[k] is not current and id(self.messages[k]) not in recent), None)
+            if i is None:
+                break
+            j = i + 1
+            if self.messages[i]["role"] == "assistant":
+                while j < len(self.messages) and self.messages[j]["role"] == "tool" \
+                        and id(self.messages[j]) not in recent:
+                    j += 1
+            del self.messages[i:j]
+            deleted += j - i
+        # never leave tool results at the front without the call they answer
+        while len(self.messages) > 1 and self.messages[1]["role"] == "tool" and self.messages[1] is not current:
+            del self.messages[1]
+            deleted += 1
+        # one huge recent output can still be too big: cut its middle so Ollama doesn't truncate the start
+        cut = 0
+        while self._tokens() > high and cut < 50:
+            tools = [m for m in self.messages if m["role"] == "tool" and len(m.get("content") or "") >= 2000]
+            if not tools:
+                break
+            big = max(tools, key=lambda m: len(m["content"]))
+            c = big["content"]
+            keep = max(1000, len(c) - int((self._tokens() - target) * self.CHARS_PER_TOKEN))
+            head, tail = c[: keep * 2 // 3], c[-(keep // 3):]
+            big["content"] = (f"{head}\n... [{len(c) - len(head) - len(tail)} chars omitted to fit the context "
+                              f"window; use read_file with start_line/end_line to see this part] ...\n{tail}")
+            cut += 1
+        if deleted or cut:
+            what = f"deleted {deleted} oldest message(s)" + (f", trimmed {cut} large output(s)" if cut else "")
+            self.sink.notice(f"[context: {what}, ~{before} → ~{self._tokens()} of {self.num_ctx} tokens]", "dim")
 
     def _update_note(self) -> None:
         files = list(self._changed)

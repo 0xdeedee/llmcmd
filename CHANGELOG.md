@@ -10,6 +10,7 @@ All notable changes to llmcmd are listed here. The format follows
 - **Ollama starts automatically**: when nothing answers on a local Ollama address, llmcmd runs `ollama serve` in the background, waits until it's ready, and logs its output to `~/.llmcmd/ollama.log`. If it fails, the error shows the log's last lines. It finds `ollama` on PATH or inside the Ollama app on macOS. A remote server is never started. `--no-start` turns this off.
 - **The selected model is loaded right away**, with llmcmd's context size, at startup and after `/model`. The spinner shows `loading <model>` meanwhile, so the first question doesn't wait for it.
 - `--no-verbose` turns verbose mode off for one run
+- **Drop mode for a full context** (`/context drop`, `--context-mode drop` or `LLMCMD_CONTEXT_MODE=drop`): old messages are deleted outright instead of being replaced by stubs and a progress note. The system prompt, the current request and the newest steps stay, and tool calls are removed together with their results. `/context compact` switches back; the choice is remembered.
 
 ### Changed
 - **Verbose mode is on by default**: statistics box and full tool output. `/verbose` switches it and the choice is remembered in `~/.llmcmd/config.json`.
