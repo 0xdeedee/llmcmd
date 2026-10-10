@@ -171,6 +171,16 @@ class OllamaClient:
         with self._request("/api/generate", payload, timeout=None) as r:
             r.read()
 
+    def model_ctx(self, model: str) -> int | None:
+        """The model's own num_ctx (a `PARAMETER num_ctx` in its Modelfile), if it sets one."""
+        with self._request("/api/show", {"model": model}) as r:
+            data = json.load(r)
+        for line in (data.get("parameters") or "").splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0] == "num_ctx" and parts[1].isdigit():
+                return int(parts[1])
+        return None
+
     def list_models(self) -> list[str]:
         return [m["name"] for m in self.model_details()]
 

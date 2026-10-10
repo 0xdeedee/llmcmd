@@ -32,6 +32,7 @@ class FakeOllama:
         self.require_auth: str | None = None   # e.g. "Basic dXNlcjpwdw==" to demand a login
         self.loaded: list[str] = []            # models "in memory" (GET /api/ps)
         self.load_requests: list[dict] = []    # POST /api/generate bodies (model preloads)
+        self.modelfile_ctx: dict[str, int] = {}  # model -> `PARAMETER num_ctx` (POST /api/show)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -73,6 +74,11 @@ class FakeOllama:
             def do_POST(self):
                 req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 if not self._authorized():
+                    return
+                if self.path == "/api/show":
+                    n = outer.modelfile_ctx.get(req["model"])
+                    params = f"temperature 0.7\nnum_ctx {n}" if n else "temperature 0.7"
+                    self._send(json.dumps({"parameters": params, "model_info": {}}).encode())
                     return
                 if self.path == "/api/generate":     # empty prompt = load the model
                     outer.load_requests.append(req)

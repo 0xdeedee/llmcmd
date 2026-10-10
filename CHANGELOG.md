@@ -13,6 +13,7 @@ All notable changes to llmcmd are listed here. The format follows
 
 ### Changed
 - **Verbose mode is on by default**: statistics box and full tool output. `/verbose` switches it and the choice is remembered in `~/.llmcmd/config.json`.
+- **The context size follows the model** when you don't set one: llmcmd uses the model's own `num_ctx` (a `PARAMETER num_ctx` in its Modelfile), then `OLLAMA_CONTEXT_LENGTH`, then 16384. `--ctx`, `LLMCMD_CTX` and a server's `ctx` still take priority. The value and where it came from are shown when you pick or switch models.
 
 ## [0.2.0] - 2026-10-05
 

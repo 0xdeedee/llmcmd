@@ -195,7 +195,7 @@ The full-screen mode captures the mouse, so there are three ways to copy:
 
 llmcmd has no step limit, so you can hand it jobs like "go through all 400 files and …". A few things make these go well:
 
-- **Give it a bigger context window.** The context window (`--ctx`) is how much conversation the model can see at once. The default is 16k tokens. For big jobs use `llmcmd --ctx 32768` or `--ctx 65536`, if your RAM allows.
+- **Give it a bigger context window.** The context window (`--ctx`) is how much conversation the model can see at once. By default llmcmd uses the model's own `num_ctx` (from its Modelfile), or 16k tokens if it doesn't set one; the chat shows which when you pick the model. For big jobs use `llmcmd --ctx 32768` or `--ctx 65536`, if your RAM allows.
 - **Let it manage its memory.** When the context fills up, llmcmd shrinks older parts of the conversation, and a dim `[context: …]` line shows when it happens. It keeps your task, the latest steps, and a note of every file already changed. You don't need to do anything.
 - **Pick a capable model.** Larger models (32B and up) stay on track much better over long jobs than small ones.
 - **Describe the whole job up front**, including how to know it's done: "…then run the tests and make sure they all pass".

@@ -621,7 +621,8 @@ class LlmcmdApp(App):
             self.agent.model = choice
             self.update_stats(self._last_stats)
             self.save_config(last_model=choice)
-            self.add_line(Text(f"Model: {choice}", style="dim"), "notice")
+            self.add_line(Text(f"Model: {choice} · context {self.agent.num_ctx} ({self.agent.ctx_source})",
+                               style="dim"), "notice")
         elif startup:
             self.exit()
             return
@@ -701,7 +702,7 @@ class LlmcmdApp(App):
                 self.save_config(last_model=m)
                 self._set_status()
                 self.preload()
-                say(f"Model: {m}")
+                say(f"Model: {m} · context {a.num_ctx} ({a.ctx_source})")
             else:
                 say(f"Not found. Installed: {', '.join(names)}", "red")
         elif cmd == "/models":

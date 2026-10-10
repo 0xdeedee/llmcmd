@@ -229,7 +229,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--no-mouse` | | off | Start in select mode, so the terminal keeps the mouse (F2 toggles) |
 | `-y`, `--yes` | | off | Approve every action without asking |
 | `--text-tools` | | auto | Describe the tools in the prompt instead of using the server's native tool calling. llmcmd switches to this by itself when a model needs it. |
-| `--ctx N` | `LLMCMD_CTX` | `16384` | Context window size in tokens, sent to Ollama as `num_ctx` |
+| `--ctx N` | `LLMCMD_CTX` | the model's | Context window size in tokens, sent to Ollama as `num_ctx`. Without it, llmcmd uses the model's own `num_ctx` (a `PARAMETER num_ctx` in its Modelfile), then `OLLAMA_CONTEXT_LENGTH`, then 16384 |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
@@ -321,7 +321,7 @@ Built-in rules:
 
 llmcmd is built for long jobs, such as "go through all 300 source files and add license headers". It has **no step limit**. The model keeps calling tools until it says it's finished, and you can stop it any time with Esc.
 
-The one real limit is the model's **context window** (`--ctx`, 16k tokens by default). When a conversation outgrows it, Ollama silently throws away the *oldest* part, which includes llmcmd's instructions and your original task. The model then forgets what it was doing. To prevent that, llmcmd shrinks the conversation itself before each request, in three stages:
+The one real limit is the model's **context window** (`--ctx`). By default it's the model's own `num_ctx` from its Modelfile, or 16k tokens if the model doesn't set one. When a conversation outgrows it, Ollama silently throws away the *oldest* part, which includes llmcmd's instructions and your original task. The model then forgets what it was doing. To prevent that, llmcmd shrinks the conversation itself before each request, in three stages:
 
 1. **Stubs:** old tool outputs and old file contents that were written are replaced with short placeholders. The model can simply read the file again if it needs it.
 2. **Trimming:** a single huge output is cut in the middle, with a note telling the model to read that part by line range.
@@ -329,7 +329,9 @@ The one real limit is the model's **context window** (`--ctx`, 16k tokens by def
 
 Your task and the most recent steps are always kept. A dim `[context: …]` line in the chat shows when this happens.
 
-**Tip:** a bigger context means less shrinking and better results on large jobs. Use `--ctx 32768` or `--ctx 65536` if the model and your RAM allow it. The context memory comes on top of the model's own size.
+**Tip:** a bigger context means less shrinking and better results on large jobs. Use `--ctx 32768` or `--ctx 65536` if the model and your RAM allow it. The context memory comes on top of the model's own size. To make a size permanent for one model, give it a Modelfile with `PARAMETER num_ctx 32768` (`ollama create mymodel -f Modelfile`): llmcmd picks it up and shows it when you choose the model, as `context 32768 (the model's num_ctx)`.
+
+> Ollama's own context settings (`OLLAMA_CONTEXT_LENGTH`, the slider in the Ollama app) only apply to requests that don't name a context size. llmcmd always names one, so set it with `--ctx`, `LLMCMD_CTX` or the model's Modelfile. llmcmd does read `OLLAMA_CONTEXT_LENGTH` from its own environment as a fallback.
 
 ## Choosing a model
 

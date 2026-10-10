@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import itertools
 import threading
@@ -144,16 +145,54 @@ def is_tool_format_error(err: Exception) -> bool:
     return any(s in msg for s in _TOOL_FORMAT_ERRORS)
 
 
+def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
+    """Context size for a model when the user gave none to llmcmd:
+    the model's own num_ctx (Modelfile PARAMETER), else OLLAMA_CONTEXT_LENGTH, else 16384."""
+    try:
+        n = client.model_ctx(model)
+    except Exception:
+        n = None
+    if n:
+        return n, "the model's num_ctx"
+    env = os.environ.get("OLLAMA_CONTEXT_LENGTH", "").strip()
+    if env.isdigit() and int(env) > 0:
+        return int(env), "OLLAMA_CONTEXT_LENGTH"
+    return DEFAULT_CTX, "llmcmd's default"
+
+
 class Cancelled(KeyboardInterrupt):
     """Raised inside the streaming callback when the user interrupts."""
 
 
+DEFAULT_CTX = 16384
+
+
 class Agent:
+    @property
+    def model(self) -> str:
+        return self._model
+
+    @model.setter
+    def model(self, name: str) -> None:
+        """Switch model, and work out the context size that goes with it."""
+        self._model = name
+        if self.fixed_ctx:
+            self.num_ctx, self.ctx_source = self.fixed_ctx, "--ctx"
+        elif name:
+            self.num_ctx, self.ctx_source = resolve_ctx(self.client, name)
+        self.stats["ctx_max"] = self.num_ctx
+
+    @property
+    def options(self) -> dict | None:
+        return {"num_ctx": self.num_ctx} if self.num_ctx else None
+
     def __init__(self, client: OllamaClient, model: str, ws: Workspace, perms: Permissions,
                  num_ctx: int | None = None, max_steps: int = 0, verbose: bool = False,
                  sink: "ui.Sink | None" = None) -> None:
         self.client = client
-        self.model = model
+        self.fixed_ctx = num_ctx       # --ctx / LLMCMD_CTX / server ctx; None = follow the model
+        self.num_ctx = num_ctx
+        self.ctx_source = "--ctx" if num_ctx else ""
         self.ws = ws
         self.perms = perms
         self.tools = build_tools(ws)
@@ -173,8 +212,7 @@ class Agent:
         self.stats: dict = {"rounds": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0,
                             "tps": None, "prompt_tps": None, "last_secs": None, "first_token_secs": None,
                             "load_secs": None, "ctx_used": 0, "ctx_max": num_ctx}
-        self.num_ctx = num_ctx
-        self.options = {"num_ctx": num_ctx} if num_ctx else None
+        self.model = model             # also works out the context size (see the setter)
         self.max_steps = max_steps  # 0 = unlimited
         self.verbose = verbose
         self.sink = sink or ui.ConsoleSink()

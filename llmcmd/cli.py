@@ -206,7 +206,7 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                         continue
                     if m:
                         agent.model = m
-                        print(ui.dim(f"Model set to {m}."))
+                        print(ui.dim(f"Model set to {m}, context {agent.num_ctx} ({agent.ctx_source})."))
                 else:
                     try:
                         avail = client.list_models()
@@ -217,7 +217,7 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     if m:
                         agent.model = m
                         _save_config(last_model=m)
-                        print(ui.dim(f"Model set to {m}."))
+                        print(ui.dim(f"Model set to {m}, context {agent.num_ctx} ({agent.ctx_source})."))
                     else:
                         print(ui.red(f"Not found. Available: {', '.join(avail)}"))
             elif cmd == "/tools":
@@ -356,7 +356,8 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                         "(llmcmd switches to this by itself when a model needs it)")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve every action (no prompts)")
     p.add_argument("--ctx", type=int, default=None,
-                   help="context window passed to Ollama as num_ctx (env LLMCMD_CTX, default 16384)")
+                   help="context window passed to Ollama as num_ctx (env LLMCMD_CTX). Default: the "
+                        "model's own num_ctx from its Modelfile, else OLLAMA_CONTEXT_LENGTH, else 16384")
     p.add_argument("--max-steps", type=int, default=0, help="max tool rounds per request (default 0 = unlimited)")
     p.add_argument("--timeout", type=int, default=0, help="shell command timeout in seconds (default 0 = none; Esc stops it)")
     p.add_argument("-v", "--verbose", action="store_true",
@@ -400,7 +401,7 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         args.ctx = args.ctx or server_cfg.ctx
     else:
         client = OllamaClient(args.host or os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
-    args.ctx = args.ctx or int(os.environ.get("LLMCMD_CTX", "16384"))
+    args.ctx = args.ctx or (int(os.environ["LLMCMD_CTX"]) if os.environ.get("LLMCMD_CTX", "").isdigit() else None)
 
     # ---- start the local Ollama server if nothing is listening yet
     if not args.no_start:
@@ -453,12 +454,13 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         model = pick_model(client, args.model, False) if args.model else ""
     else:
         model = pick_model(client, args.model, interactive)
-        if interactive:
-            preload_model(client, model, args.ctx)
     ws = Workspace(root, command_timeout=args.timeout, fs=fs) if fs else Workspace(root, command_timeout=args.timeout)
     perms = Permissions(ws.state_dir(), auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=verbose)
+    if interactive and not use_tui:
+        print(ui.dim(f"Context: {agent.num_ctx} tokens ({agent.ctx_source})"))
+        preload_model(client, model, agent.num_ctx)
 
     # models known to need text tool mode (remembered from earlier sessions)
     agent.text_tool_models = set(_load_config().get("text_tool_models", []))
