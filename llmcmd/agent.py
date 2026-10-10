@@ -478,9 +478,8 @@ class Agent:
             raise ToolError("the task list is empty; send at least one {title, status}")
         self.tasks = clean
         self.sink.tasks_updated(list(clean))
-        done = sum(t["status"] == "done" for t in clean)
-        current = next((t["title"] for t in clean if t["status"] == "in_progress"), None)
-        return (f"Task list saved: {done} of {len(clean)} done."
+        done, total, current = self.task_progress()
+        return (f"Task list saved: {done} of {total} done."
                 + (f" Current: {current}." if current else ""))
 
     def task_progress(self) -> tuple[int, int, str | None]:

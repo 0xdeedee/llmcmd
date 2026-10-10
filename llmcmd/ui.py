@@ -52,7 +52,7 @@ def _k(n: float | int | None) -> str:
     return f"{n / 1000:.1f}k" if n >= 1000 else f"{n:.0f}"
 
 
-def stats_lines(stats: dict, model: str = "") -> list[str]:
+def stats_lines(stats: dict) -> list[str]:
     """The five lines of the verbose statistics box."""
     tps = f"{stats['tps']:.1f} tok/s" if stats.get("tps") else "–"
     ptps = f"  (read {stats['prompt_tps']:.0f}/s)" if stats.get("prompt_tps") else ""

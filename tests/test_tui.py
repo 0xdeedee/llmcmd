@@ -23,7 +23,6 @@ async def type_text(pilot, text):
 
 
 async def wait_idle(pilot, app, timeout=10.0):
-    import asyncio
     for _ in range(int(timeout / 0.05)):
         await pilot.pause(0.05)
         if not app.busy:
@@ -143,8 +142,6 @@ async def test_select_mode_releases_mouse_and_copy_command(fake_ollama, workspac
 async def test_bottom_line_shows_task_progress(fake_ollama, workspace):
     def plan(*st):
         return [{"title": t, "status": s} for t, s in zip(["Scan the code", "Write notes", "Run tests"], st)]
-
-    gate = {"n": 0}
 
     def script(req, n):
         steps = [

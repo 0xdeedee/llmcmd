@@ -33,7 +33,7 @@ Multi-line input: end a line with \\ to continue on the next line.
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context."""
 
 
-def _setup_readline(root: Path) -> None:
+def _setup_readline() -> None:
     try:
         import readline
     except ImportError:
@@ -162,7 +162,7 @@ def pick_model(client: OllamaClient, requested: str | None, interactive: bool) -
 
 
 def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
-    _setup_readline(agent.ws.root)
+    _setup_readline()
     print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.display(80)}"))
     print(ui.dim("★ ") + ui.blue(REPO_URL.removeprefix("https://")) + ui.dim("  star it if you like it"))
     print(ui.dim("Chat away. /help for commands, Ctrl-C interrupts, Ctrl-D or /exit quits.\n"))
