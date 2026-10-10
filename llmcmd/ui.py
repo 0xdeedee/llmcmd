@@ -179,14 +179,44 @@ PLAN_ICONS = {"done": "✓", "in_progress": "▸", "pending": "·"}
 
 
 
-def progress_bar(done: int, total: int, width: int = 36):
-    """A one-line bar for the plan box: filled blocks for finished steps, then the count."""
+
+def step_bar(tasks: list[dict], width: int = 36, phase: int | None = None):
+    """Two lines for the bottom of the plan box: which step is running, then how far along it is.
+
+    The percent comes from the model (step_progress, or "progress" in update_tasks). Without one,
+    a block slides along the bar while the model works (phase = animation frame), or the bar
+    stays empty when it's idle."""
     from rich.text import Text
-    label = f"  {done}/{total} {round(100 * done / total) if total else 0}%"
-    cells = max(4, width - len(label))
-    full = round(cells * done / total) if total else 0
+    n = len(tasks)
+    idx = next((i for i, t in enumerate(tasks) if t.get("status") == "in_progress"), None)
+    head, pct = Text(), None
+    if idx is not None:
+        cur = tasks[idx]
+        pct = cur.get("progress")
+        head.append(f"step {idx + 1}/{n}", style="bold")
+        if cur.get("note"):
+            head.append(" · " + cur["note"], style="dim")
+    elif n and all(t.get("status") == "done" for t in tasks):
+        head.append("all steps done", style="bold green")
+        pct = 100
+    else:
+        nxt = next((t["title"] for t in tasks if t.get("status") != "done"), "")
+        head.append("next: " + nxt, style="dim")
+        pct = 0
+    head.truncate(width, overflow="ellipsis")
+    label = f"  {pct}%" if pct is not None else ("   …" if phase is not None else "   –")
+    cells = width - len(label)
     bar = Text()
-    bar.append("█" * full, style="green")
-    bar.append("░" * (cells - full), style="dim")
-    bar.append(label, style="bold" if total and done == total else "")
-    return bar
+    if pct is not None:
+        full = round(cells * pct / 100)
+        bar.append("█" * full, style="green")
+        bar.append("░" * (cells - full), style="dim")
+    elif phase is not None:                       # working, no estimate yet: a sliding block
+        size, span = 6, cells + 6
+        start = phase % span - size
+        for c in range(cells):
+            bar.append("█" if start <= c < start + size else "░", style="yellow" if start <= c < start + size else "dim")
+    else:
+        bar.append("░" * cells, style="dim")
+    bar.append(label, style="bold" if pct == 100 else "")
+    return Text("\n").join([head, bar])

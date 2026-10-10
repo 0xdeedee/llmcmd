@@ -76,7 +76,9 @@ def render_markdown(plan: dict) -> str:
         "## Steps",
         "",
     ]
-    lines += [f"- {MARKS.get(t.get('status'), '[ ]')} {t.get('title', '')}" for t in tasks]
+    lines += [f"- {MARKS.get(t.get('status'), '[ ]')} {t.get('title', '')}"
+              + (f" ({t['progress']}%{', ' + t['note'] if t.get('note') else ''})" if "progress" in t else "")
+              for t in tasks]
     files = plan.get("changed_files") or []
     lines += ["", f"## Files changed ({len(files)})", ""]
     lines += [f"- {f}" for f in files] or ["- none yet"]

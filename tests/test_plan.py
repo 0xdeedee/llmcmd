@@ -180,3 +180,26 @@ def test_a_new_larger_request_starts_a_fresh_plan(fake_ollama, workspace):
     agent.ask("Something completely different: " + "rewrite the docs in the docs folder. " * 6)
     assert [t["title"] for t in agent.tasks] == ["Other job"]
     assert agent.saved_plan()["request"].startswith("Something completely different")
+
+
+def test_step_progress_needs_a_running_step_and_survives_list_updates(fake_ollama, workspace):
+    results = []
+
+    def script(req, n):
+        if n == 1:
+            results.extend(m["content"] for m in req["messages"] if m["role"] == "tool")
+        if n == 0:
+            return {"tool_calls": [call("step_progress", percent=50)]}            # no plan yet
+        if n == 1:
+            return {"tool_calls": [call("update_tasks", tasks=plan("in_progress", "pending", "pending")),
+                                   call("step_progress", percent=30, note="1 of 3")]}
+        if n == 2:   # a list update that doesn't mention progress keeps the estimate
+            return {"tool_calls": [call("update_tasks", tasks=plan("in_progress", "pending", "pending"))]}
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask(BIG)
+    assert results[0].startswith("Error: no step is in progress")
+    assert agent.tasks[0]["progress"] == 30 and agent.tasks[0]["note"] == "1 of 3"
+    assert "- [>] Split main.c (30%, 1 of 3)" in (workspace / ".llmcmd" / "plan.md").read_text()

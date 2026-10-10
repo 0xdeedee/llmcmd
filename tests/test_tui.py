@@ -330,7 +330,8 @@ async def test_plan_box_shows_last_plan_under_the_stats(fake_ollama, workspace):
         assert "Split src/main.c" in mid
         assert "✓ Read src/main.c" in mid and "▸ Create led module" in mid and "· Update README" in mid
         assert box.display and str(box.border_title).strip() == "plan ✓"
-        assert str(app.query_one("#planbar").render()).endswith("5/5 100%") and "░" not in str(app.query_one("#planbar").render())
+        bar = str(app.query_one("#planbar").render())
+        assert bar.startswith("all steps done") and bar.endswith("100%") and "░" not in bar
         chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
         assert "▣ Plan" not in chat                              # the box shows it; no copy in the chat
         # directly under the statistics box, same right edge, down to the bottom of the chat
@@ -368,9 +369,9 @@ async def test_plan_box_shows_saved_plan_at_startup_and_hides_when_narrow(fake_o
         # full height: from the top of the chat area down to its bottom
         assert box.region.y == log.region.y and box.region.bottom == log.region.bottom
         assert "wheel scrolls" in str(box.border_subtitle)
-        bar = str(app.query_one("#planbar").render())
-        assert bar.startswith("█") and "░" in bar and bar.endswith("9/40 22%")
-        assert bar.count("█") == round((36 - len("  9/40 22%")) * 9 / 40)
+        # the bar is about the running step (10 of 40), not the whole plan; no estimate yet, idle
+        head, bar = str(app.query_one("#planbar").render()).splitlines()
+        assert head == "step 10/40" and "█" not in bar and bar.endswith("–")
         # scrolled so the running step is in view, with a couple of done steps above it
         line = 9 + 1                                               # the request line comes first
         assert scroll.max_scroll_y > 0 and scroll.scroll_y > 0
@@ -392,4 +393,43 @@ async def test_plan_box_shows_saved_plan_at_startup_and_hides_when_narrow(fake_o
         await pilot.resize_terminal(80, 34)
         await pilot.pause(0.2)
         assert not box.display
+        await pilot.press("ctrl+d")
+
+
+async def test_step_bar_shows_progress_of_the_running_step(fake_ollama, workspace):
+    seen = {}
+
+    def plan(*st):
+        return [{"title": t, "status": s} for t, s in zip(["Scan", "Convert files", "Test"], st)]
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending"))]}
+        if n == 1:
+            seen["working"] = str(app.query_one("#planbar").render())
+            return {"tool_calls": [call("step_progress", percent=40, note="2 of 5 files")]}
+        if n == 2:
+            seen["forty"] = str(app.query_one("#planbar").render())
+            seen["chat"] = "\n".join(str(w.render()) for w in app.query("#log Static"))
+            return {"tool_calls": [call("update_tasks", tasks=plan("done", "done", "in_progress"))]}
+        if n == 3:
+            seen["next"] = str(app.query_one("#planbar").render())
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(130, 34)) as pilot:
+        await pilot.pause(0.2)
+        await type_text(pilot, "convert the files")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        head, bar = seen["working"].splitlines()
+        assert head == "step 2/3" and bar.endswith("…") and "█" in bar      # working, no estimate: sliding block
+        head, bar = seen["forty"].splitlines()
+        assert head == "step 2/3 · 2 of 5 files" and bar.endswith("  40%")
+        assert bar.count("█") == round((36 - len("  40%")) * 0.4)
+        assert "step_progress" not in seen["chat"]                          # bookkeeping, not a tool line
+        head, bar = seen["next"].splitlines()
+        assert head == "step 3/3" and "40%" not in bar                      # a new step starts from nothing
+        assert "(40%" not in (workspace / ".llmcmd" / "plan.md").read_text()  # only while it was running
         await pilot.press("ctrl+d")

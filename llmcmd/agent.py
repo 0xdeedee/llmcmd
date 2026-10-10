@@ -33,6 +33,8 @@ Guidelines:
 - For any request that takes several steps, FIRST call update_tasks with a short plan
   (3-10 concrete steps), then keep it current: mark a step "in_progress" when you start it
   and "done" when it's finished, and add steps you discover. The user sees the progress.
+  While a step takes many tool calls, call step_progress now and then with how far along
+  that step is (a percent estimate, e.g. after 3 of 12 files: 25).
 - When done, reply with a short summary of what you did. Be concise.
 
 Top level of the workspace:
@@ -161,6 +163,13 @@ def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
     return DEFAULT_CTX, "llmcmd's default"
 
 
+def _percent(v) -> int | None:
+    try:
+        return max(0, min(100, int(round(float(v)))))
+    except (TypeError, ValueError):
+        return None
+
+
 def _norm_title(s: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", s.lower()).split())
 
@@ -192,6 +201,8 @@ def _merge_plan(old: list[dict], new: list[dict]) -> tuple[list[dict], list[str]
         matched.add(i)
         if result[i]["status"] != "done":     # a finished step is never un-finished
             result[i]["status"] = t["status"]
+            if "progress" in t:
+                result[i]["progress"] = t["progress"]
         pos = max(pos, i)
     kept = [r["title"] for i, r in enumerate(result) if i not in matched and r["status"] != "done"]
     return result, kept
@@ -207,6 +218,7 @@ class Cancelled(KeyboardInterrupt):
 
 
 DEFAULT_CTX = 16384
+BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}   # shown in the plan box, not as tool lines
 DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
 
 PLAN_HINT = ("\n\n[llmcmd: this is a larger request. Before anything else, call update_tasks with a "
@@ -263,9 +275,19 @@ class Agent:
                             "items": {"type": "object",
                                       "properties": {"title": {"type": "string"},
                                                      "status": {"type": "string",
-                                                                "enum": ["pending", "in_progress", "done"]}},
+                                                                "enum": ["pending", "in_progress", "done"]},
+                                                     "progress": {"type": "integer",
+                                                                  "description": "optional, for the in_progress "
+                                                                                 "step: percent done (0-100)"}},
                                       "required": ["title", "status"]}}}, ["tasks"]),
             self._update_tasks, "read")
+        self.tools["step_progress"] = Tool(
+            "step_progress",
+            "Report how far along the step that is in_progress is, as a percent estimate (0-100). "
+            "Call it now and then during a long step, e.g. after each file of a batch.",
+            _obj({"percent": {"type": "integer", "description": "0-100"},
+                  "note": {"type": "string", "description": "optional, e.g. '3 of 12 files'"}}, ["percent"]),
+            self._step_progress, "read")
         # running statistics for this session (shown in verbose mode)
         self.stats: dict = {"rounds": 0, "tool_calls": 0, "tokens_in": 0, "tokens_out": 0,
                             "tps": None, "prompt_tps": None, "last_secs": None, "first_token_secs": None,
@@ -336,7 +358,7 @@ class Agent:
             f"{k}=<{len(v)} chars>" if k in ("content", "old_text", "new_text") and isinstance(v, str)
             else f"{k}={ui.short(repr(v), 60)}"
             for k, v in args.items())
-        if name == "update_tasks":
+        if name in BOOKKEEPING_TOOLS:
             # bookkeeping, not work: the progress display replaces the usual tool lines
             try:
                 return call_tool(tool, args)
@@ -631,12 +653,20 @@ class Agent:
             if not isinstance(t, dict) or not str(t.get("title", "")).strip():
                 continue
             status = self._STATUS.get(str(t.get("status", "pending")).strip().lower(), "pending")
-            clean.append({"title": str(t["title"]).strip(), "status": status})
+            item = {"title": str(t["title"]).strip(), "status": status}
+            pct = _percent(t.get("progress"))
+            if pct is not None and status == "in_progress":
+                item["progress"] = pct
+            clean.append(item)
         if not clean:
             raise ToolError("the task list is empty; send at least one {title, status}")
         kept: list[str] = []
         if self.tasks and not all(t["status"] == "done" for t in self.tasks):
             clean, kept = _merge_plan(self.tasks, clean)   # an unfinished plan never shrinks
+        for t in clean:
+            if t["status"] != "in_progress":
+                t.pop("progress", None)        # progress belongs to the running step only
+                t.pop("note", None)
         self.tasks = clean
         self.sink.tasks_updated(list(clean))
         if self.plan is None:
@@ -651,6 +681,20 @@ class Agent:
                       "when it's finished or no longer needed.")
         return (f"Task list saved: {done} of {total} done."
                 + (f" Current: {current}." if current else "") + note)
+
+    def _step_progress(self, percent, note: str = "") -> str:
+        pct = _percent(percent)
+        if pct is None:
+            raise ToolError("percent must be a number from 0 to 100")
+        cur = next((t for t in self.tasks if t["status"] == "in_progress"), None)
+        if cur is None:
+            raise ToolError("no step is in progress; mark one in_progress with update_tasks first")
+        cur["progress"] = pct
+        if note:
+            cur["note"] = str(note)[:60]
+        self.sink.tasks_updated(list(self.tasks))
+        self._save_plan()
+        return f"Progress of '{cur['title']}': {pct}%."
 
     # ------------------------------------------------------------------ plan on disk
     def _start_plan(self) -> None:
@@ -845,7 +889,7 @@ class Agent:
                         out.notice("[interrupted]", "warn")
                 self.messages.append({"role": "tool", "tool_name": name, "content": result,
                                       **({"_step": step} if step else {})})
-                if name != "update_tasks":
+                if name not in BOOKKEEPING_TOOLS:
                     self.stats["tool_calls"] += 1
             if remind and not self.tasks:
                 self.messages.append({"role": "user", "content": PLAN_NUDGE})

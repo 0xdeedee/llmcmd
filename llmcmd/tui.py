@@ -341,7 +341,7 @@ class LlmcmdApp(App):
     #planbox { height: 1fr; border-subtitle-color: $text-muted; border-subtitle-align: right; }
     #planscroll { height: 1fr; scrollbar-size-vertical: 1; overflow-x: hidden; }
     #plantext { width: 1fr; height: auto; }
-    #planbar { height: 1; margin-top: 1; }
+    #planbar { height: 2; margin-top: 1; }
     #stats.on, #planbox.on { display: block; }
     #log.side-room { padding-right: 41; }   /* the tall plan box gets its own column */
     #log > Static { width: 1fr; }
@@ -526,7 +526,7 @@ class LlmcmdApp(App):
             if i < len(tasks) - 1:
                 t.append("\n")
         self.query_one("#plantext", Static).update(t)
-        self.query_one("#planbar", Static).update(ui.progress_bar(done, len(tasks), 36))
+        self._update_step_bar()
         # follow the work: when another step starts, scroll it into view (a couple of done steps above it)
         cur = next((i for i, x in enumerate(tasks) if x["status"] == "in_progress"),
                    next((i for i, x in enumerate(tasks) if x["status"] != "done"), len(tasks) - 1))
@@ -536,6 +536,15 @@ class LlmcmdApp(App):
             line = cur + (1 if request else 0)
             self.call_after_refresh(scroll.scroll_to, y=max(0, line - 2), animate=False)
         self.call_after_refresh(self._plan_subtitle)
+
+    def _update_step_bar(self) -> None:
+        """Progress of the running step. Without an estimate from the model, a block slides along
+        while it's working (driven by the spinner)."""
+        tasks = self._plan_view[0]
+        if not tasks or not self.query_one("#planbox").has_class("on"):
+            return
+        self.query_one("#planbar", Static).update(
+            ui.step_bar(tasks, 36, phase=self._spin_i if self.busy else None))
 
     def _plan_subtitle(self) -> None:
         box, scroll = self.query_one("#planbox"), self.query_one("#planscroll", VerticalScroll)
@@ -627,6 +636,7 @@ class LlmcmdApp(App):
         self._spin_timer.pause()
         self.query_one("#spinner", Static).remove_class("on")
         self._set_status()
+        self._update_step_bar()                   # stop the "working" animation
 
     def spin_label(self, label: str) -> None:
         self._spin_label = label
@@ -639,6 +649,9 @@ class LlmcmdApp(App):
         self.query_one("#spinner", Static).update(
             Text.assemble((frame + " ", "bold"), (label, ""), ("   Esc to interrupt", "dim")))
         self._set_status(f"{frame} {label}")
+        cur = next((t for t in self._plan_view[0] if t.get("status") == "in_progress"), None)
+        if cur is not None and cur.get("progress") is None:
+            self._update_step_bar()           # animate the "working" bar
 
     # ------------------------------------------------------------------ log helpers
     def _chat(self) -> VerticalScroll:
