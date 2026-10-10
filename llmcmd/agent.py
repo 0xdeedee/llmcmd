@@ -161,6 +161,42 @@ def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
     return DEFAULT_CTX, "llmcmd's default"
 
 
+def _norm_title(s: str) -> str:
+    return " ".join(re.sub(r"[^\w\s]", " ", s.lower()).split())
+
+
+def _merge_plan(old: list[dict], new: list[dict]) -> tuple[list[dict], list[str]]:
+    """Apply a model's task list to the current, unfinished plan without losing steps.
+
+    Steps are matched by title (small rewordings are fine). A finished step stays finished and
+    keeps its place even when the model leaves it out (as models tend to after a restart).
+    Unfinished steps that were left out are kept too, and returned so the model can be told.
+    New steps go in after the step that comes before them in the model's list."""
+    import difflib
+    result = [dict(t) for t in old]
+    matched: set[int] = set()
+    pos = -1                                  # where the model's list currently is in `result`
+    for t in new:
+        n = _norm_title(t["title"])
+        free = {i: _norm_title(r["title"]) for i, r in enumerate(result) if i not in matched}
+        i = next((k for k, v in free.items() if v == n), None)
+        if i is None:
+            close = difflib.get_close_matches(n, list(free.values()), n=1, cutoff=0.85)
+            i = next((k for k, v in free.items() if close and v == close[0]), None)
+        if i is None:                         # a new step
+            result.insert(pos + 1, dict(t))
+            matched = {k + 1 if k > pos else k for k in matched}
+            pos += 1
+            matched.add(pos)
+            continue
+        matched.add(i)
+        if result[i]["status"] != "done":     # a finished step is never un-finished
+            result[i]["status"] = t["status"]
+        pos = max(pos, i)
+    kept = [r["title"] for i, r in enumerate(result) if i not in matched and r["status"] != "done"]
+    return result, kept
+
+
 def _wire(m: dict) -> dict:
     """A message as sent to Ollama: without llmcmd's own bookkeeping keys."""
     return {k: v for k, v in m.items() if not k.startswith("_")} if any(k.startswith("_") for k in m) else m
@@ -221,7 +257,8 @@ class Agent:
         self.tools["update_tasks"] = Tool(
             "update_tasks",
             "Create or update your task list for the current request (shown to the user as progress). "
-            "Always send the COMPLETE list. status is one of: pending, in_progress, done.",
+            "Always send the COMPLETE list, finished steps included (steps are never removed until the "
+            "plan is finished). status is one of: pending, in_progress, done.",
             _obj({"tasks": {"type": "array", "description": "All tasks, in order",
                             "items": {"type": "object",
                                       "properties": {"title": {"type": "string"},
@@ -597,14 +634,23 @@ class Agent:
             clean.append({"title": str(t["title"]).strip(), "status": status})
         if not clean:
             raise ToolError("the task list is empty; send at least one {title, status}")
+        kept: list[str] = []
+        if self.tasks and not all(t["status"] == "done" for t in self.tasks):
+            clean, kept = _merge_plan(self.tasks, clean)   # an unfinished plan never shrinks
         self.tasks = clean
         self.sink.tasks_updated(list(clean))
         if self.plan is None:
             self._start_plan()
         self._save_plan()
         done, total, current = self.task_progress()
+        note = ""
+        if kept:
+            note = (" Steps you left out are kept in the plan until they're done: "
+                    + "; ".join(kept[:10]) + (" …" if len(kept) > 10 else "")
+                    + ". Always send the complete list, finished steps included; mark a step done "
+                      "when it's finished or no longer needed.")
         return (f"Task list saved: {done} of {total} done."
-                + (f" Current: {current}." if current else ""))
+                + (f" Current: {current}." if current else "") + note)
 
     # ------------------------------------------------------------------ plan on disk
     def _start_plan(self) -> None:
@@ -673,6 +719,11 @@ class Agent:
             if not self.tasks:
                 self.plan = None          # a new request starts a new plan file
         big = bool(self.plan_min) and not _resuming and (len(text) >= self.plan_min or text.count("\n") >= 2)
+        if big and self.tasks:                # a new larger request gets a plan of its own
+            self.tasks, self.plan = [], None
+            out.tasks_updated([])
+            if self._plan_note in self.messages:
+                self.messages.remove(self._plan_note)
         self._request_msg = {"role": "user", "content": text + (PLAN_HINT if big else "")}
         self.messages.append(self._request_msg)
         try:

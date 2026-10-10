@@ -97,6 +97,7 @@ def resume_prompt(plan: dict) -> str:
         f"Plan ([x] done, [>] was in progress, [ ] not started):\n{steps}\n\n"
         f"Files changed so far: {listing}\n\n"
         "First check the current state of the files for the step that was in progress (it may be "
-        "half done), then carry on with the remaining steps. Keep the plan current with update_tasks. "
+        "half done), then carry on with the remaining steps. Keep the plan current with update_tasks, "
+        "always sending the complete list with the finished steps still marked done. "
         "Don't redo finished steps."
     )

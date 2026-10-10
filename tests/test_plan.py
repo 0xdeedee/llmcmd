@@ -97,3 +97,86 @@ def test_unfinished_plan_is_resumed_in_a_new_session(fake_ollama, workspace):
     assert after["status"] == "finished" and after["request"] == BIG
     assert after["changed_files"] == ["src/led.c"]          # carried over from the first session
     assert "Nothing" not in ui.plan_view(after, agent2.plans.md)
+
+
+def steps12(done):
+    return [{"title": f"Convert driver {i}", "status": "done" if i <= done else "pending"} for i in range(1, 13)]
+
+
+def test_resumed_plan_keeps_finished_steps_when_the_model_sends_only_the_rest(fake_ollama, workspace):
+    from llmcmd.plan import PlanStore
+    PlanStore(workspace / ".llmcmd").save({"request": "Convert all 12 drivers", "status": "interrupted",
+                                           "started": "x", "changed_files": [], "tasks": steps12(4)})
+    results = []
+
+    def script(req, n):
+        if n > 0:
+            results.append(req["messages"][-1]["content"])
+        if n == 0:   # after a restart the model only lists what's left
+            rest = [{"title": f"Convert driver {i}", "status": "in_progress" if i == 5 else "pending"}
+                    for i in range(5, 13)]
+            return {"tool_calls": [call("update_tasks", tasks=rest)]}
+        return {"content": "working on it"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.resume()
+    assert len(agent.tasks) == 12
+    assert [t["status"] for t in agent.tasks[:5]] == ["done"] * 4 + ["in_progress"]
+    saved = agent.saved_plan()
+    assert len(saved["tasks"]) == 12 and sum(t["status"] == "done" for t in saved["tasks"]) == 4
+    assert "- [x] Convert driver 1" in (workspace / ".llmcmd" / "plan.md").read_text()
+    assert "kept" not in results[0]                      # only finished steps were left out: nothing to nag
+
+
+def test_merge_never_unfinishes_keeps_left_out_steps_and_inserts_new_ones():
+    from llmcmd.agent import _merge_plan
+    old = [{"title": "Read the code", "status": "done"},
+           {"title": "Write the parser", "status": "in_progress"},
+           {"title": "Add tests", "status": "pending"},
+           {"title": "Update the README", "status": "pending"}]
+    new = [{"title": "Read the code", "status": "pending"},          # can't un-finish
+           {"title": "Write the parser.", "status": "done"},        # small rewording still matches
+           {"title": "Fix the build", "status": "in_progress"},      # new step, goes after the parser
+           {"title": "Update README", "status": "pending"}]         # reworded; "Add tests" left out
+    merged, kept = _merge_plan(old, new)
+    assert [(t["title"], t["status"]) for t in merged] == [
+        ("Read the code", "done"), ("Write the parser", "done"), ("Fix the build", "in_progress"),
+        ("Add tests", "pending"), ("Update the README", "pending")]
+    assert kept == ["Add tests"]
+
+
+def test_left_out_unfinished_step_is_kept_and_the_model_is_told(fake_ollama, workspace):
+    told = []
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "A", "status": "in_progress"},
+                                                               {"title": "B", "status": "pending"}])]}
+        if n == 1:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "A", "status": "done"}])]}
+        told.append(req["messages"][-1]["content"])
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask(BIG)
+    assert [t["title"] for t in agent.tasks] == ["A", "B"] and agent.tasks[1]["status"] == "pending"
+    assert "kept in the plan" in told[0] and "B" in told[0]
+
+
+def test_a_new_larger_request_starts_a_fresh_plan(fake_ollama, workspace):
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=steps12(4))]}
+        if n == 2:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Other job", "status": "in_progress"}])]}
+        return {"content": "ok"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask(BIG)
+    assert len(agent.tasks) == 12
+    agent.ask("Something completely different: " + "rewrite the docs in the docs folder. " * 6)
+    assert [t["title"] for t in agent.tasks] == ["Other job"]
+    assert agent.saved_plan()["request"].startswith("Something completely different")
