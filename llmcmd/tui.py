@@ -39,6 +39,8 @@ HELP = """\
 /copy             copy the last reply to the clipboard
 /copy all         copy the whole conversation
 /tasks            show the model's task list (progress is on the bottom line)
+/plan             show the plan saved on disk (.llmcmd/plan.md)
+/resume           continue an unfinished plan from an earlier session
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
 /context [mode]   when the context fills up: compact (default) or drop old messages
@@ -424,6 +426,11 @@ class LlmcmdApp(App):
         inp.focus()
         self._set_status()
         self.preload()
+        if not getattr(self, "_plan_checked", False):
+            self._plan_checked = True
+            note = ui.plan_notice(self.agent.saved_plan())
+            if note and not self.first_prompt:
+                self.add_line(Text(note, style="yellow"), "notice")
         if self.first_prompt:
             text, self.first_prompt = self.first_prompt, None
             self.submit(text)
@@ -652,11 +659,11 @@ class LlmcmdApp(App):
         self.run_agent(text)
 
     @work(thread=True, exclusive=True, group="agent")
-    def run_agent(self, text: str) -> None:
+    def run_agent(self, text: str, resume: bool = False) -> None:
         self.busy = True
         self.call_from_thread(self.spin_start)
         try:
-            self.agent.ask(text)
+            self.agent.resume() if resume else self.agent.ask(text)
         except OllamaError as e:
             self.agent.sink.notice(str(e), "error")
             if self.agent.messages and self.agent.messages[-1]["role"] == "user":
@@ -724,6 +731,19 @@ class LlmcmdApp(App):
                 say(ui.task_summary(a.tasks) + "\n" + "\n".join(ui.task_lines(a.tasks)), "")
             else:
                 say("No task list yet. The model creates one for requests with several steps.")
+        elif cmd == "/plan":
+            say(ui.plan_view(a.saved_plan(), a.plans.md), "")
+        elif cmd == "/resume":
+            saved = a.saved_plan()
+            if not ui.plan_notice(saved):
+                say("Nothing to resume: there's no unfinished plan." if not saved
+                    else "The saved plan is already finished.")
+            elif self.busy:
+                self.notify("Still working. Press Esc to interrupt.", severity="warning")
+            else:
+                self.add_line(Text.assemble(("$> ", "bold blue"), ("/resume ", "bold"),
+                                            (ui.short(" ".join(saved["request"].split()), 120), "dim")), "user")
+                self.run_agent("", resume=True)
         elif cmd == "/select":
             self.action_toggle_select_mode()
         elif cmd == "/copy":

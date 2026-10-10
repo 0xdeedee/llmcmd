@@ -10,6 +10,7 @@ import threading
 import time
 from datetime import date
 
+from . import plan as planfile
 from . import ui
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
@@ -165,6 +166,13 @@ class Cancelled(KeyboardInterrupt):
 
 
 DEFAULT_CTX = 16384
+DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
+
+PLAN_HINT = ("\n\n[llmcmd: this is a larger request. Before anything else, call update_tasks with a "
+             "plan of 3-10 concrete steps, then keep it current as you work. The plan is saved to "
+             "disk so the work can be resumed later.]")
+PLAN_NUDGE = ("[llmcmd: you haven't made a plan yet. Call update_tasks now with the steps for this "
+              "request (mark what's already done), then continue.]")
 
 # what happens to older parts of the conversation when the context window fills up
 CONTEXT_MODES = {
@@ -220,7 +228,10 @@ class Agent:
                             "load_secs": None, "ctx_used": 0, "ctx_max": num_ctx}
         self.model = model             # also works out the context size (see the setter)
         self.max_steps = max_steps  # 0 = unlimited
-        self.context_mode = "compact"  # when the context fills up: "compact" (stubs + progress note) or "drop"
+        self.context_mode = "compact"
+        self.plan_min = DEFAULT_PLAN_MIN
+        self.plans = planfile.PlanStore(ws.state_dir())
+        self.plan: dict | None = None   # the plan of the current request, as saved to disk  # when the context fills up: "compact" (stubs + progress note) or "drop"
         self.verbose = verbose
         self.sink = sink or ui.ConsoleSink()
         self.cancel = threading.Event()
@@ -243,6 +254,9 @@ class Agent:
         self._changed: dict[str, None] = {}   # files changed so far (ordered set)
         self._dropped_rounds = 0
         self._note: dict | None = None
+        self._plan_note: dict | None = None
+        self._request = ""
+        self.plan = None
         self.messages: list[dict] = [{
             "role": "system",
             "content": SYSTEM_PROMPT.format(
@@ -299,6 +313,9 @@ class Agent:
                 for k in ("path", "destination"):
                     if args.get(k):
                         self._changed[str(args[k])] = None
+                        if self.plan is not None and str(args[k]) not in self.plan["changed_files"]:
+                            self.plan["changed_files"].append(str(args[k]))
+                            self._save_plan()
             first = result.splitlines()[0] if result else ""
             n = result.count("\n")
             out.tool_ok(ui.short(first, 120) + (f"  (+{n} lines)" if n else ""),
@@ -483,6 +500,15 @@ class Agent:
             big["content"] = (f"{head}\n... [{len(c) - len(head) - len(tail)} chars omitted to fit the context "
                               f"window; use read_file with start_line/end_line to see this part] ...\n{tail}")
             cut += 1
+        if deleted and self.tasks:
+            # the plan is current state, not old history: keep it in view after deleting
+            text = ("[llmcmd] Older messages were deleted to fit the context window. Your current plan "
+                    "(" + "; ".join(f"{planfile.MARKS[t['status']]} {t['title']}" for t in self.tasks) + ")")
+            if self._plan_note is None or self._plan_note not in self.messages:
+                self._plan_note = {"role": "system", "content": text}
+                self.messages.insert(1, self._plan_note)
+            else:
+                self._plan_note["content"] = text
         if deleted or cut:
             what = f"deleted {deleted} oldest message(s)" + (f", trimmed {cut} large output(s)" if cut else "")
             self.sink.notice(f"[context: {what}, ~{before} → ~{self._tokens()} of {self.num_ctx} tokens]", "dim")
@@ -529,9 +555,40 @@ class Agent:
             raise ToolError("the task list is empty; send at least one {title, status}")
         self.tasks = clean
         self.sink.tasks_updated(list(clean))
+        if self.plan is None:
+            self._start_plan()
+        self._save_plan()
         done, total, current = self.task_progress()
         return (f"Task list saved: {done} of {total} done."
                 + (f" Current: {current}." if current else ""))
+
+    # ------------------------------------------------------------------ plan on disk
+    def _start_plan(self) -> None:
+        self.plan = {"request": self._request, "model": self.model, "status": "in progress",
+                     "started": time.strftime("%Y-%m-%d %H:%M:%S"), "tasks": [], "changed_files": []}
+
+    def _save_plan(self, status: str | None = None) -> None:
+        if self.plan is None:
+            return
+        self.plan["tasks"] = [dict(t) for t in self.tasks]
+        self.plan["model"] = self.model
+        if status:
+            self.plan["status"] = status
+        self.plans.save(self.plan)
+
+    def saved_plan(self) -> dict | None:
+        """The plan on disk, if any."""
+        return self.plans.load()
+
+    def resume(self) -> str:
+        """Pick up the saved plan in this (new) session: restore it and ask the model to go on."""
+        saved = self.plans.load()
+        if not saved:
+            return ""
+        self.tasks = [dict(t) for t in saved["tasks"]]
+        self.sink.tasks_updated(list(self.tasks))
+        self.plan = dict(saved, changed_files=list(saved.get("changed_files") or []))
+        return self.ask(planfile.resume_prompt(saved), _resuming=True)
 
     def task_progress(self) -> tuple[int, int, str | None]:
         """(done, total, title of the task in progress) for status displays."""
@@ -559,14 +616,29 @@ class Agent:
         self.sink.stats_updated(dict(s))
 
     # ------------------------------------------------------------------ main loop
-    def ask(self, text: str) -> str:
+    def ask(self, text: str, _resuming: bool = False) -> str:
         out = self.sink
         self.cancel.clear()
         if self.tasks and all(t["status"] == "done" for t in self.tasks):
             self.tasks = []               # a finished plan doesn't carry over to the next request
             out.tasks_updated([])
-        self.messages.append({"role": "user", "content": text})
+        if not _resuming:
+            self._request = text
+            if not self.tasks:
+                self.plan = None          # a new request starts a new plan file
+        big = bool(self.plan_min) and not _resuming and (len(text) >= self.plan_min or text.count("\n") >= 2)
+        self.messages.append({"role": "user", "content": text + (PLAN_HINT if big else "")})
+        try:
+            return self._loop(big)
+        finally:
+            if self.plan is not None:
+                self._save_plan("finished" if planfile.is_finished({"tasks": self.tasks})
+                                else "interrupted" if self.cancel.is_set() else "stopped")
+
+    def _loop(self, want_plan: bool) -> str:
+        out = self.sink
         final = ""
+        nudged = False
         steps = itertools.count() if not self.max_steps else range(self.max_steps)
         for _ in steps:
             self._fit_context()
@@ -651,6 +723,9 @@ class Agent:
             final = reply.get("content", "") or final
             if not calls:
                 return final
+            # a larger request should start with a plan; remind the model once if it skipped it
+            plan_now = any((tc.get("function") or {}).get("name") == "update_tasks" for tc in calls)
+            remind = want_plan and not nudged and not self.tasks and not plan_now
 
             for tc in calls:
                 fn = tc.get("function", {})
@@ -667,6 +742,9 @@ class Agent:
                 self.messages.append({"role": "tool", "tool_name": name, "content": result})
                 if name != "update_tasks":
                     self.stats["tool_calls"] += 1
+            if remind and not self.tasks:
+                self.messages.append({"role": "user", "content": PLAN_NUDGE})
+                nudged = True
             self.stats["ctx_used"] = self._tokens()
             out.stats_updated(dict(self.stats))
             if self.cancel.is_set():

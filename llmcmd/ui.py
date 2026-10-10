@@ -148,3 +148,28 @@ class ConsoleSink(Sink):
             print(cyan("\n▣ " + task_summary(tasks)))
             for line in task_lines(tasks):
                 print(dim("   " + line))
+
+
+def plan_notice(saved: dict | None) -> str | None:
+    """Startup line about an unfinished plan on disk, or None."""
+    if not saved or all(x.get("status") == "done" for x in saved.get("tasks") or []):
+        return None
+    done = sum(x.get("status") == "done" for x in saved["tasks"])
+    req = " ".join((saved.get("request") or "").split())
+    return (f"Unfinished plan from {saved.get('updated', 'an earlier session')} ({done} of "
+            f"{len(saved['tasks'])} steps done): {short(req, 90)}\nType /resume to continue it, or /plan to see it.")
+
+
+def plan_view(saved: dict | None, path) -> str:
+    """What /plan shows."""
+    if not saved:
+        return (f"No plan saved yet. Larger requests get one automatically; it's kept in {path}.")
+    done = sum(x.get("status") == "done" for x in saved["tasks"])
+    state = "finished" if done == len(saved["tasks"]) else saved.get("status", "in progress")
+    lines = [f"Plan ({state}, {done} of {len(saved['tasks'])} done, updated {saved.get('updated', '?')}):",
+             "  " + short(" ".join((saved.get("request") or "").split()), 200)]
+    lines += ["  " + l for l in task_lines(saved["tasks"])]
+    n = len(saved.get("changed_files") or [])
+    lines.append(f"Files changed: {n}. Saved in {path}"
+                 + ("" if state == "finished" else " · /resume continues it"))
+    return "\n".join(lines)

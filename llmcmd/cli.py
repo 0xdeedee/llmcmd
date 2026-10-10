@@ -26,6 +26,8 @@ HELP = """Commands:
   /perms              show remembered permissions
   /reset-perms        forget all remembered permissions
   /tasks              show the model's task list and progress
+  /plan               show the plan saved on disk (.llmcmd/plan.md)
+  /resume             continue an unfinished plan from an earlier session
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
   /context [mode]     when the context fills up: compact (default) or drop old messages
@@ -167,6 +169,9 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
     print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.display(80)}"))
     print(ui.dim("★ ") + ui.blue(REPO_URL.removeprefix("https://")) + ui.dim("  star it if you like it"))
     print(ui.dim("Chat away. /help for commands, Ctrl-C interrupts, Ctrl-D or /exit quits.\n"))
+    note = ui.plan_notice(agent.saved_plan())
+    if note and not first:
+        print(ui.warn(note) + "\n")
     while True:
         if first:
             text, first = first, None
@@ -247,6 +252,23 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                 else:
                     print(ui.dim(f"context mode: {agent.context_mode}: {CONTEXT_MODES[agent.context_mode]}\n"
                                  "Switch with /context compact  or  /context drop"))
+            elif cmd == "/plan":
+                print(ui.plan_view(agent.saved_plan(), agent.plans.md))
+            elif cmd == "/resume":
+                saved = agent.saved_plan()
+                if not ui.plan_notice(saved):
+                    print(ui.dim("Nothing to resume: there's no unfinished plan." if not saved
+                                 else "The saved plan is already finished."))
+                    continue
+                try:
+                    agent.resume()
+                except OllamaError as e:
+                    print(ui.red(f"\n{e}"))
+                    if agent.messages and agent.messages[-1]["role"] == "user":
+                        agent.messages.pop()
+                except KeyboardInterrupt:
+                    agent.cancel.set()
+                    print(ui.warn("\n[interrupted]"))
             elif cmd == "/verbose":
                 agent.verbose = not agent.verbose
                 _save_config(verbose=agent.verbose)
@@ -374,6 +396,9 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("-v", "--verbose", action="store_true",
                    help="statistics box and full tool output (on by default; /verbose switches and remembers it)")
     p.add_argument("--no-verbose", action="store_true", help="turn verbose mode off for this run")
+    p.add_argument("--plan-min", type=int, default=None, metavar="CHARS",
+                   help="requests at least this long (or with 3+ lines) start with a plan that is saved to "
+                        ".llmcmd/plan.md and kept up to date; 0 turns this off (env LLMCMD_PLAN_MIN, default 200)")
     p.add_argument("--context-mode", choices=sorted(CONTEXT_MODES), default=None,
                    help="when the context window fills up: 'compact' shrinks old outputs and keeps a progress "
                         "note (default); 'drop' deletes the oldest messages (env LLMCMD_CONTEXT_MODE; "
@@ -478,6 +503,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=verbose)
     agent.context_mode = context_mode
+    if args.plan_min is not None:
+        agent.plan_min = max(0, args.plan_min)
+    elif os.environ.get("LLMCMD_PLAN_MIN", "").strip().isdigit():
+        agent.plan_min = int(os.environ["LLMCMD_PLAN_MIN"])
     if interactive and not use_tui:
         print(ui.dim(f"Context: {agent.num_ctx} tokens ({agent.ctx_source})"))
         preload_model(client, model, agent.num_ctx)

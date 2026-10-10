@@ -139,7 +139,7 @@ $> the build fails, read the error and fix it
 ```
 
 > [!IMPORTANT]
-> **The conversation is not saved.** llmcmd keeps the chat context only while it's running. When you quit (Ctrl-D, `/exit` or closing the terminal) and start llmcmd again, the model starts from zero. It doesn't remember earlier questions, answers or what it did. `/clear` does the same reset inside a running session. Your **files** are of course kept, so the model can always read the results of earlier work again. Only your typed input history (↑/↓), the last model and your permission approvals carry over between runs.
+> **The conversation is not saved.** llmcmd keeps the chat context only while it's running. When you quit (Ctrl-D, `/exit` or closing the terminal) and start llmcmd again, the model starts from zero. It doesn't remember earlier questions, answers or what it did. `/clear` does the same reset inside a running session. Your **files** are of course kept, so the model can always read the results of earlier work again. Only your typed input history (↑/↓), the last model, your permission approvals and the **plan of a larger request** (see [Task progress](#the-interface)) carry over between runs.
 
 For a guided walkthrough of your first session, how to write good requests, and ready-made workflows, see **[docs/USAGE.md](docs/USAGE.md)**.
 
@@ -169,6 +169,31 @@ llmcmd runs full-screen inside a rounded frame:
 - **The bottom edge** shows the status and the main keys. During multi-step jobs it also shows progress through the model's plan, for example **`task 3 of 7 completed · now: Run make test`**.
 
 **Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears once in the chat, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
+
+**Plans are saved to disk and can be resumed.** For a request of 200 characters or more, or one with three or more lines, llmcmd asks the model to start with a plan, and reminds it once if it skips it. The plan is written to `.llmcmd/plan.md` in the project folder, and rewritten after every step and every changed file:
+
+```markdown
+# llmcmd plan
+
+- **Status:** in progress · 2 of 5 steps done
+- **Started:** 2026-10-10 21:30:12 · **Updated:** 2026-10-10 21:42:57
+
+## Request
+Split src/main.c into modules, add a unit test for each, …
+
+## Steps
+- [x] Read src/main.c and list its parts
+- [x] Create src/led.c and src/led.h
+- [>] Create src/uart.c and src/uart.h
+- [ ] Add tests
+- [ ] Update the README
+
+## Files changed (3)
+- src/led.c
+- …
+```
+
+If llmcmd is closed, interrupted or crashes before the plan is finished, the next start in that folder says **"Unfinished plan … Type /resume to continue it"**. `/resume` gives the model the original request, the plan and the list of changed files. It checks the step that was in progress and carries on from there. `/plan` shows the saved plan. A new larger request replaces the file. Set the size limit with `--plan-min CHARS` or `LLMCMD_PLAN_MIN`; `0` turns automatic plans off. In drop mode (`/context drop`), the current plan is kept in view of the model when old messages are deleted.
 
 **Statistics (verbose mode).** Verbose mode is on by default (`/verbose` switches it and remembers your choice; `--no-verbose` turns it off for one run). In verbose mode a small box appears in the top-right corner, titled with the model's name. It floats over the chat and updates after every reply:
 
@@ -235,6 +260,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
 | `--no-verbose` | | | Turn verbose mode off for this run |
 | `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running |
+| `--plan-min CHARS` | `LLMCMD_PLAN_MIN` | `200` | Requests at least this long (or with 3+ lines) start with a plan saved to `.llmcmd/plan.md`. `0` turns it off. |
 | `--context-mode MODE` | `LLMCMD_CONTEXT_MODE` | `compact` | What happens to old messages when the context fills up: `compact` (stubs and a progress note) or `drop` (deleted outright). See [Big tasks](#big-tasks-and-the-context-window). |
 | `--version`, `-h` | | | Show the version or the help |
 
@@ -264,6 +290,8 @@ Type these in the input box:
 | `/copy all` | Copy the whole conversation |
 | `/select` | Toggle select mode (same as F2) |
 | `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
+| `/plan` | Show the plan saved in `.llmcmd/plan.md` |
+| `/resume` | Continue an unfinished plan from an earlier session |
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
 | `/context`, `/context drop`, `/context compact` | Show or switch what happens to old messages when the context fills up. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |
@@ -461,11 +489,12 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
+| `<project>/.llmcmd/plan.md`, `plan.json` | The plan of the latest larger request and its progress, for `/resume` (remote workspaces: in `~/.llmcmd/remotes/<host>/`) |
 | `~/.llmcmd/hosts.toml` | Remote machines and Ollama servers, including their logins. You create it; llmcmd keeps it at mode 600. |
 | `~/.llmcmd/known_hosts` | Keys of remote machines you chose to trust |
 | `~/.llmcmd/remotes/<host>/permissions.json` | Permissions you approved for a remote workspace (kept on your machine) |
 
-**The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context, and nothing is written to disk.
+**The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context. Only the plan file is kept, so unfinished work can be resumed.
 
 ## Troubleshooting
 

@@ -261,3 +261,37 @@ async def test_context_command_switches_and_remembers(fake_ollama, workspace):
         await pilot.pause(0.1)
         assert agent.context_mode == "drop"
         await pilot.press("ctrl+d")
+
+
+async def test_unfinished_plan_is_offered_and_resumed(fake_ollama, workspace):
+    from llmcmd.plan import PlanStore
+    PlanStore(workspace / ".llmcmd").save({
+        "request": "Port the firmware to the new board", "model": "qwen3:32b", "status": "stopped",
+        "started": "2026-10-10 20:00:00", "changed_files": ["src/board.h"],
+        "tasks": [{"title": "Update pin map", "status": "done"},
+                  {"title": "Fix clock setup", "status": "in_progress"}]})
+
+    def script(req, n):
+        if n == 0:
+            assert "Port the firmware" in req["messages"][-1]["content"]
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Update pin map", "status": "done"},
+                                                                {"title": "Fix clock setup", "status": "done"}])]}
+        return {"content": "Resumed and finished."}
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause(0.3)
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "Unfinished plan" in chat and "1 of 2 steps done" in chat
+        await type_text(pilot, "/resume")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert agent.saved_plan()["status"] == "finished"
+        assert "task 2 of 2 completed" in app.query_one("#frame").border_subtitle
+        await type_text(pilot, "/plan")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "Plan (finished, 2 of 2 done" in chat
+        await pilot.press("ctrl+d")

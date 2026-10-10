@@ -110,6 +110,7 @@ This time a dialog pops up: **⚠ First use of edit_file**, showing what the mod
 > - your typed input history (↑/↓)
 > - the last model you picked
 > - your permission approvals
+> - the plan of a larger request, with its progress (`.llmcmd/plan.md`), so `/resume` can continue unfinished work
 >
 > So when you come back to unfinished work, give the model a short recap: *"Yesterday we added tests for protocol.c. Now add the same for crc.c."* It can re-read the files to catch up.
 
@@ -200,6 +201,7 @@ llmcmd has no step limit, so you can hand it jobs like "go through all 400 files
 - **Pick a capable model.** Larger models (32B and up) stay on track much better over long jobs than small ones.
 - **Describe the whole job up front**, including how to know it's done: "…then run the tests and make sure they all pass".
 - **Leave it running.** You can watch the spinner or come back later. Esc stops it any time, and `continue` resumes.
+- **The plan is saved.** For larger requests, llmcmd has the model start with a plan and keeps it in `.llmcmd/plan.md`, updated after every step. If you quit or something crashes, start llmcmd in the same folder and type `/resume`: the model gets the original request, the plan and the list of changed files, and carries on. `/plan` shows it.
 
 ## 9. Scripting with llmcmd
 
@@ -308,6 +310,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/copy`, `/copy all` | Copy the last answer, or everything |
 | `/select` | Toggle select mode |
 | `/tasks` | Show the model's plan and progress |
+| `/plan`, `/resume` | Show the plan saved on disk, or continue an unfinished one after a restart |
 | `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
