@@ -40,6 +40,7 @@ HELP = """\
 /copy all         copy the whole conversation
 /tasks            show the model's task list (progress is on the bottom line)
 /plan             show the plan saved on disk (.llmcmd/plan.md)
+/planbox          show or hide the plan box on the right (remembered)
 /resume           continue an unfinished plan from an earlier session
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
@@ -321,12 +322,16 @@ class LlmcmdApp(App):
         padding: 0 1;
     }
     #log { height: 1fr; scrollbar-size-vertical: 1; }
-    #stats {
-        layer: over; dock: right; width: 40; height: 7; margin-right: 1;
-        border: round $accent 60%; border-title-color: $accent; border-title-align: right;
+    #side { layer: over; dock: right; width: 40; height: auto; margin-right: 1; display: none; }
+    #side.on { display: block; }
+    #stats, #planbox {
+        width: 40; border: round $accent 60%; border-title-color: $accent; border-title-align: right;
         background: $surface; color: $text; padding: 0 1; display: none;
     }
-    #stats.on { display: block; }
+    #stats { height: 7; }
+    #planbox { height: auto; max-height: 17; border-subtitle-color: $text-muted; border-subtitle-align: right; }
+    #stats.on, #planbox.on { display: block; }
+    #log.side-room { padding-right: 41; }   /* the tall plan box gets its own column */
     #log > Static { width: 1fr; }
     .user { margin-top: 1; text-style: bold; }
     .reply-head { margin-top: 1; color: $accent; }
@@ -389,6 +394,8 @@ class LlmcmdApp(App):
         self._shown_plan_size = 0
         self._preloading = False
         self._last_stats: dict = {}
+        self._plan_view: tuple[list[dict], str] = ([], "")   # (steps, request) of the last plan
+        self.show_plan_box = bool(load_config().get("plan_box", True))
         self._spin_label = "thinking"
         self._spin_i = 0
         self._spin_t0 = 0.0
@@ -399,7 +406,9 @@ class LlmcmdApp(App):
     def compose(self) -> ComposeResult:
         with Vertical(id="frame"):
             yield VerticalScroll(id="log")
-            yield Static(id="stats")
+            with Vertical(id="side"):
+                yield Static(id="stats")
+                yield Static(id="planbox")
             yield Static(id="spinner")
             with Horizontal(id="inputbar"):
                 yield Static("$> ", id="prompt-sign")
@@ -409,7 +418,11 @@ class LlmcmdApp(App):
     def on_mount(self) -> None:
         self.theme = "tokyo-night" if "tokyo-night" in self.available_themes else self.theme
         self._spin_timer = self.set_interval(0.08, self._spin_tick, pause=True)
+        saved = self.agent.saved_plan()        # the last plan, from an earlier session
+        if saved:
+            self._plan_view = (saved["tasks"], saved.get("request", ""))
         self.update_stats(dict(self.agent.stats))
+        self.update_plan_box()
         if self._start_in_select:
             self.call_after_refresh(self.action_toggle_select_mode)
         self._set_status()
@@ -451,11 +464,49 @@ class LlmcmdApp(App):
         else:
             frame.border_subtitle = f" {status or 'ready'} · F2 select mode · /help · Esc interrupts · Ctrl-D quits "
 
+    def _layout_side(self) -> None:
+        """Show the right-hand column when the stats box or the plan box is on."""
+        stats = self.query_one("#stats").has_class("on")
+        plan = self.query_one("#planbox").has_class("on")
+        self.query_one("#side").set_class(stats or plan, "on")
+        self.query_one("#log").set_class(plan, "side-room")
+
+    def update_plan_box(self, width: int | None = None) -> None:
+        """The plan box under the statistics box: the last plan, with done, running and pending steps."""
+        box = self.query_one("#planbox", Static)
+        tasks, request = self._plan_view
+        wide = (width or self.size.width) >= 90   # on narrow terminals the chat needs the room
+        box.set_class(bool(tasks) and self.show_plan_box and wide, "on")
+        self._layout_side()
+        if not box.has_class("on"):
+            return
+        done = sum(t["status"] == "done" for t in tasks)
+        box.border_title = " plan ✓ " if done == len(tasks) else f" plan {done}/{len(tasks)} "
+        box.border_subtitle = " /planbox hides "
+        width = 36
+        t = Text()
+        if request:
+            r = " ".join(request.split())
+            t.append(r if len(r) <= width else r[: width - 1] + "…", style="italic dim")
+            t.append("\n")
+        styles = {"done": "green", "in_progress": "bold yellow", "pending": "", "more": "dim"}
+        rows = ui.plan_box_rows(tasks, 12 if request else 13)
+        for i, (status, title) in enumerate(rows):
+            icon = "" if status == "more" else ui.PLAN_ICONS.get(status, "·") + " "
+            line = icon + title
+            if len(line) > width:
+                line = line[: width - 1] + "…"
+            t.append(line, style=styles.get(status, "") + (" dim" if status == "done" else ""))
+            if i < len(rows) - 1:
+                t.append("\n")
+        box.update(t)
+
     def update_stats(self, stats: dict) -> None:
         """The statistics box (top-right corner), visible in verbose mode."""
         self._last_stats = stats
         box = self.query_one("#stats", Static)
         box.set_class(self.agent.verbose, "on")
+        self._layout_side()
         if not self.agent.verbose:
             return
         box.border_title = f" {self.agent.model or 'stats'} "
@@ -475,9 +526,14 @@ class LlmcmdApp(App):
         box.update(t)
 
     def set_tasks(self, tasks: list[dict]) -> None:
+        if tasks:   # an empty list just means "no plan for this request"; keep showing the last one
+            plan = self.agent.plan or {}
+            self._plan_view = ([dict(t) for t in tasks], plan.get("request") or self.agent._request)
+            self.update_plan_box()
         new_plan = len(tasks) != self._shown_plan_size
         self._shown_plan_size = len(tasks)
-        if tasks and new_plan:   # show the plan once in the chat when it's created or grows
+        in_box = self.query_one("#planbox").has_class("on")
+        if tasks and new_plan and not in_box:   # no plan box: show the plan once in the chat instead
             self.add_line(Text("▣ Plan\n" + "\n".join("  " + l for l in ui.task_lines(tasks)), style="cyan"),
                           "notice")
         self._set_status()
@@ -733,6 +789,18 @@ class LlmcmdApp(App):
                 say("No task list yet. The model creates one for requests with several steps.")
         elif cmd == "/plan":
             say(ui.plan_view(a.saved_plan(), a.plans.md), "")
+        elif cmd == "/planbox":
+            self.show_plan_box = not self.show_plan_box
+            self.save_config(plan_box=self.show_plan_box)
+            self.update_plan_box()
+            if not self.show_plan_box:
+                say("Plan box hidden (remembered). /planbox shows it again.")
+            elif not self._plan_view[0]:
+                say("Plan box on. It appears as soon as there's a plan.")
+            elif self.size.width < 90:
+                say("Plan box on, but the window is too narrow for it (needs 90 columns).")
+            else:
+                say("Plan box on.")
         elif cmd == "/resume":
             saved = a.saved_plan()
             if not ui.plan_notice(saved):
@@ -792,6 +860,10 @@ class LlmcmdApp(App):
 
     # Copy-on-select: the highlight is drawn by llmcmd, not by the terminal, so the
     # terminal's own Copy menu / Cmd-C can't see it. Copy as soon as the mouse is released.
+    def on_resize(self, event: events.Resize) -> None:
+        if self.query("#planbox"):            # resize events can come before the layout exists
+            self.update_plan_box(event.size.width)   # hide or show it as the window gets narrow or wide
+
     def on_mouse_up(self, event: events.MouseUp) -> None:
         if not self.select_mode:
             self.set_timer(0.05, self._auto_copy_selection)

@@ -85,7 +85,7 @@ Watch what happens:
 
 The spinner above the input shows what's going on: *thinking*, *writing*, or *running read_file*, with a seconds counter. Right after you pick a model, llmcmd loads it into memory (the spinner says `loading …`, which can take a minute for big models), so your first question doesn't have to wait for it. In the top-right corner, the statistics box shows speed, context use and tokens. Type `/verbose` to hide it; llmcmd remembers that.
 
-For jobs with several steps, the model first writes a short **plan**, shown once in the chat as `▣ Plan`. The **bottom line of the frame** then counts along, for example `task 2 of 6 completed · now: Write tests/test_led.c`. Type `/tasks` to see the whole list.
+For jobs with several steps, the model first writes a short **plan**, shown in the **plan box** on the right: `✓` done, `▸` running, `·` pending. The **bottom line of the frame** then counts along, for example `task 2 of 6 completed · now: Write tests/test_led.c`. Type `/tasks` to see the whole list.
 
 **③ Ask for a change:**
 
@@ -310,6 +310,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/copy`, `/copy all` | Copy the last answer, or everything |
 | `/select` | Toggle select mode |
 | `/tasks` | Show the model's plan and progress |
+| `/planbox` | Hide or show the plan box (remembered) |
 | `/plan`, `/resume` | Show the plan saved on disk, or continue an unfinished one after a restart |
 | `/clear` | New conversation (context reset; restarting llmcmd does the same) |
 | `/tools` | What the model can do |

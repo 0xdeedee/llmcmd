@@ -168,7 +168,21 @@ llmcmd runs full-screen inside a rounded frame:
 - **The input box** at the bottom starts with `$>`. It wraps long text and grows upward, up to 10 lines, so everything you type stays visible.
 - **The bottom edge** shows the status and the main keys. During multi-step jobs it also shows progress through the model's plan, for example **`task 3 of 7 completed · now: Run make test`**.
 
-**Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears once in the chat, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
+**Task progress.** For a request with several steps, the model first writes a short plan (3–10 steps). The plan appears in the **plan box** on the right, under the statistics box:
+
+```
+╭────────────────────────── plan 2/8 ─╮
+│ Split src/main.c into modules (led,…│
+│ ✓ Read src/main.c and list its parts│
+│ ✓ Create src/led.c and src/led.h    │
+│ ▸ Create src/uart.c and src/uart.h  │
+│ · Move the clock setup into src/clo…│
+│ · Add unit tests for each module    │
+│ · Update the Makefile               │
+╰──────────────────── /planbox hides ─╯
+```
+
+It shows the request, finished steps (`✓`, green), the running step (`▸`, highlighted) and pending steps (`·`). Long plans scroll along so the running step stays in view. The box keeps showing the last plan after the work is done, and at startup it shows the plan saved from the previous session. The chat leaves room for it, and it hides itself when the window is narrower than 90 columns. `/planbox` hides or shows it (remembered). Without the box, the plan appears once in the chat instead, marked `▣ Plan`. As the model works, it marks each step in progress (`▸`) and done (`✓`), and the bottom line counts along. Type `/tasks` to see the whole list at any time. Plain mode prints the progress line whenever it changes. Small models sometimes skip the plan; then the bottom line simply shows no task count.
 
 **Plans are saved to disk and can be resumed.** For a request of 200 characters or more, or one with three or more lines, llmcmd asks the model to start with a plan, and reminds it once if it skips it. The plan is written to `.llmcmd/plan.md` in the project folder, and rewritten after every step and every changed file:
 
@@ -291,6 +305,7 @@ Type these in the input box:
 | `/select` | Toggle select mode (same as F2) |
 | `/tasks` | Show the model's task list for the current request (progress is also on the bottom line) |
 | `/plan` | Show the plan saved in `.llmcmd/plan.md` |
+| `/planbox` | Hide or show the plan box on the right. The choice is remembered. |
 | `/resume` | Continue an unfinished plan from an earlier session |
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
 | `/context`, `/context drop`, `/context compact` | Show or switch what happens to old messages when the context fills up. The choice is remembered. |
@@ -485,7 +500,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 
 | File | What's in it |
 |---|---|
-| `~/.llmcmd/config.json` | Last model you picked, verbose on/off, context mode, and which models need text tool mode |
+| `~/.llmcmd/config.json` | Last model you picked, verbose on/off, plan box on/off, context mode, and which models need text tool mode |
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |

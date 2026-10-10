@@ -153,6 +153,7 @@ async def test_bottom_line_shows_task_progress(fake_ollama, workspace):
 
     server = fake_ollama(script)
     app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    app.show_plan_box = False                       # without the plan box, the plan goes into the chat
     seen = []
     orig = app.set_tasks
 
@@ -294,4 +295,75 @@ async def test_unfinished_plan_is_offered_and_resumed(fake_ollama, workspace):
         await pilot.pause(0.1)
         chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
         assert "Plan (finished, 2 of 2 done" in chat
+        await pilot.press("ctrl+d")
+
+
+async def test_plan_box_shows_last_plan_under_the_stats(fake_ollama, workspace):
+    steps = ["Read src/main.c", "Create led module", "Create uart module", "Add tests", "Update README"]
+
+    def plan(*st):
+        return [{"title": t, "status": s} for t, s in zip(steps, st)]
+
+    seen = {}
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=plan("done", "in_progress", "pending",
+                                                                    "pending", "pending"))]}
+        if n == 1:
+            seen["mid"] = str(app.query_one("#planbox").render())
+            return {"tool_calls": [call("update_tasks", tasks=plan(*["done"] * 5))]}
+        return {"content": "Done."}
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    agent.verbose = True
+    async with app.run_test(size=(130, 34)) as pilot:
+        await pilot.pause(0.2)
+        box, stats, log = app.query_one("#planbox"), app.query_one("#stats"), app.query_one("#log")
+        assert not box.display                                   # no plan yet
+        await type_text(pilot, "Split src/main.c into modules with tests and docs")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        await pilot.pause(0.1)
+        mid = seen["mid"]
+        assert "Split src/main.c" in mid
+        assert "✓ Read src/main.c" in mid and "▸ Create led module" in mid and "· Update README" in mid
+        assert box.display and str(box.border_title).strip() == "plan ✓"
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "▣ Plan" not in chat                              # the box shows it; no copy in the chat
+        # directly under the statistics box, same right edge
+        assert box.region.y == stats.region.bottom and box.region.right == stats.region.right
+        assert log.region.width - log.content_region.width >= box.region.width   # chat keeps clear of it
+        # the last plan stays after a later request without one
+        await type_text(pilot, "thanks")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert box.display and "Update README" in str(box.render())
+        await type_text(pilot, "/planbox")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert not box.display and cli._load_config()["plan_box"] is False
+        assert log.region.width == log.content_region.width + 1 or log.content_region.width > 100
+        await pilot.press("ctrl+d")
+
+
+async def test_plan_box_shows_saved_plan_at_startup_and_hides_when_narrow(fake_ollama, workspace):
+    from llmcmd.plan import PlanStore
+    PlanStore(workspace / ".llmcmd").save({
+        "request": "Port the firmware", "status": "stopped", "started": "x", "changed_files": [],
+        "tasks": [{"title": f"Step {i}", "status": "done" if i < 9 else "in_progress" if i == 9 else "pending"}
+                  for i in range(20)]})
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(120, 34)) as pilot:
+        await pilot.pause(0.2)
+        box = app.query_one("#planbox")
+        text = str(box.render())
+        assert box.display and str(box.border_title).strip() == "plan 9/20"
+        assert "▸ Step 9" in text and "earlier step" in text and "more" in text
+        assert len(text.splitlines()) <= 13
+        await pilot.resize_terminal(80, 34)
+        await pilot.pause(0.2)
+        assert not box.display
         await pilot.press("ctrl+d")

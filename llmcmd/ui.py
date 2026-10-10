@@ -173,3 +173,34 @@ def plan_view(saved: dict | None, path) -> str:
     lines.append(f"Files changed: {n}. Saved in {path}"
                  + ("" if state == "finished" else " · /resume continues it"))
     return "\n".join(lines)
+
+
+PLAN_ICONS = {"done": "✓", "in_progress": "▸", "pending": "·"}
+
+
+def plan_box_rows(tasks: list[dict], max_rows: int = 12) -> list[tuple[str, str]]:
+    """Rows for the plan box as (status, text); status "more" marks a "… N more" line.
+
+    Long plans keep the running step in view: a couple of finished steps before it, then
+    as many pending ones as fit."""
+    rows = [(t.get("status", "pending"), t.get("title", "")) for t in tasks]
+    if len(rows) <= max_rows:
+        return rows
+    n = len(rows)
+    cur = next((i for i, (s, _) in enumerate(rows) if s == "in_progress"),
+               next((i for i, (s, _) in enumerate(rows) if s != "done"), n - 1))
+    start = max(0, cur - 2)
+    while True:
+        end = start + max_rows - (1 if start else 0)   # a "… N earlier" line takes one row
+        if end < n:
+            end -= 1                                    # and a "… N more" line another
+            break
+        end, earlier = n, max(0, n - (max_rows - 1))   # reached the end: use spare rows above
+        if earlier >= start:
+            break
+        start = earlier
+    out = [("more", f"… {start} earlier step{'s' if start != 1 else ''}")] if start else []
+    out += rows[start:end]
+    if end < n:
+        out.append(("more", f"… {n - end} more"))
+    return out
