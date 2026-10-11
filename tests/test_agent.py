@@ -323,3 +323,61 @@ def test_step_mode_falls_back_to_dropping_old_messages(fake_ollama, workspace):
     for req in server.requests:
         assert sum(len(m.get("content") or "") for m in req["messages"]) < num_ctx * Agent.CHARS_PER_TOKEN
     assert any("deleted" in e[1] and "oldest message" in e[1] for e in sink.events if e[0] == "notice")
+
+
+CRASH = (500, 'Post "http://127.0.0.1:53160/v1/completions": EOF')
+
+
+def test_crash_restarts_ollama_and_repeats_the_request(fake_ollama, workspace):
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Step one", "status": "done"},
+                                                               {"title": "Step two", "status": "in_progress"}])]}
+        if n == 1:
+            return {"_error": CRASH}             # the runner dies in the middle of the plan
+        if n == 2:
+            # the very same conversation is sent again, nothing lost
+            assert req["messages"] == server.requests[1]["messages"]
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Step one", "status": "done"},
+                                                               {"title": "Step two", "status": "done"}])]}
+        return {"content": "all done"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=32768)
+    agent.recover_delay = 0
+    assert agent.ask("do two steps") == "all done"
+    assert server.unload_requests == ["qwen3:32b"]                       # crashed runner ended …
+    assert server.load_requests[-1] == {"model": "qwen3:32b", "prompt": "", "stream": False,
+                                        "options": {"num_ctx": 32768}}  # … model loaded again
+    notices = " ".join(e[1] for e in sink.events if e[0] == "notice")
+    assert "Ollama crashed" in notices and "attempt 1 of 3" in notices and "ready again" in notices
+    assert all(t["status"] == "done" for t in agent.tasks)
+
+
+def test_gives_up_after_repeated_crashes_and_keeps_the_plan(fake_ollama, workspace):
+    import pytest
+    from llmcmd.ollama_client import OllamaError
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "A", "status": "in_progress"}])]}
+        return {"_error": CRASH}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=131072)
+    agent.recover_delay = 0
+    with pytest.raises(OllamaError, match="(?s)crashed 4 times in a row.*131072 tokens.*/resume"):
+        agent.ask("x" * 300)
+    assert len(server.requests) == 1 + 4 and len(server.unload_requests) == 3
+    assert agent.saved_plan()["tasks"] == [{"title": "A", "status": "in_progress"}]
+
+
+def test_other_server_errors_are_not_treated_as_crashes(fake_ollama, workspace):
+    import pytest
+    from llmcmd.ollama_client import OllamaError
+    server = fake_ollama(lambda req, n: {"_error": (404, 'model "nope" not found, try pulling it first')})
+    agent, sink = make_agent(server.url, workspace)
+    agent.recover_delay = 0
+    with pytest.raises(OllamaError, match="not found"):
+        agent.ask("hi")
+    assert server.unload_requests == [] and len(server.requests) == 1

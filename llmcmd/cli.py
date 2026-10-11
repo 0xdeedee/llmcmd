@@ -397,6 +397,9 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("-v", "--verbose", action="store_true",
                    help="statistics box and full tool output (on by default; /verbose switches and remembers it)")
     p.add_argument("--no-verbose", action="store_true", help="turn verbose mode off for this run")
+    p.add_argument("--no-recover", action="store_true",
+                   help="when Ollama or its model runner crashes mid-task, stop instead of restarting it, "
+                        "loading the model again and repeating the request")
     p.add_argument("--plan-min", type=int, default=None, metavar="CHARS",
                    help="requests at least this long (or with 3+ lines) start with a plan that is saved to "
                         ".llmcmd/plan.md and kept up to date; 0 turns this off (env LLMCMD_PLAN_MIN, default 200)")
@@ -505,6 +508,8 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
                   verbose=verbose)
     agent.context_mode = context_mode
+    agent.allow_start = not args.no_start
+    agent.auto_recover = not args.no_recover
     if args.plan_min is not None:
         agent.plan_min = max(0, args.plan_min)
     elif os.environ.get("LLMCMD_PLAN_MIN", "").strip().isdigit():

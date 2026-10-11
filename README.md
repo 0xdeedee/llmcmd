@@ -278,7 +278,8 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
 | `--no-verbose` | | | Turn verbose mode off for this run |
-| `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running |
+| `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running (or restart it after a crash) |
+| `--no-recover` | | off | When Ollama's model runner crashes mid-task, stop instead of restarting Ollama and repeating the request |
 | `--plan-min CHARS` | `LLMCMD_PLAN_MIN` | `200` | Requests at least this long (or with 3+ lines) start with a plan saved to `.llmcmd/plan.md`. `0` turns it off. |
 | `--context-mode MODE` | `LLMCMD_CONTEXT_MODE` | `compact` | What happens to old context: `compact` (stubs and a progress note when it fills up), `drop` (oldest deleted outright), or `step` (each plan step's messages deleted when the step is done). See [Big tasks](#big-tasks-and-the-context-window). |
 | `--version`, `-h` | | | Show the version or the help |
@@ -522,6 +523,15 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 
 **"Cannot reach Ollama at http://localhost:11434"**
 Ollama isn't running and llmcmd couldn't start it. For a local address, llmcmd starts `ollama serve` by itself; check that `ollama` is installed and on your PATH (on macOS the Ollama app's binary is found too). If llmcmd says Ollama "didn't come up", the last lines of `~/.llmcmd/ollama.log` are shown with the reason, often a port already in use. llmcmd never starts a server on another machine: there, start Ollama yourself with `OLLAMA_HOST=0.0.0.0`, and use `--host http://that-machine:11434` or `--server NAME`.
+
+**"Ollama returned HTTP 500: Post "http://127.0.0.1:…/v1/completions": EOF"** (or "llama runner process has terminated")
+Ollama's model runner crashed in the middle of a request, most often because the model and its context didn't fit in memory. llmcmd recovers by itself:
+
+1. It restarts Ollama. If llmcmd started the server, it restarts the whole server; if Ollama isn't answering at all, it starts it. If Ollama runs as the app or a service, llmcmd unloads the model, which ends the crashed runner.
+2. It loads the model again with the same context size.
+3. It repeats the request that failed, so the plan carries on where it was.
+
+After 3 restarts in a row without a good reply, it stops and keeps the plan. Then lower the context (`--ctx 65536` instead of 131072, say) and type `/resume`. `--no-recover` turns the automatic restart off. llmcmd never restarts an Ollama on another machine; it only unloads the model there.
 
 **"Ollama has no models"**
 Pull one: `ollama pull qwen3:32b`.

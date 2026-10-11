@@ -32,6 +32,7 @@ class FakeOllama:
         self.require_auth: str | None = None   # e.g. "Basic dXNlcjpwdw==" to demand a login
         self.loaded: list[str] = []            # models "in memory" (GET /api/ps)
         self.load_requests: list[dict] = []    # POST /api/generate bodies (model preloads)
+        self.unload_requests: list[str] = []   # models unloaded (keep_alive 0)
         self.modelfile_ctx: dict[str, int] = {}  # model -> `PARAMETER num_ctx` (POST /api/show)
         outer = self
 
@@ -79,6 +80,11 @@ class FakeOllama:
                     n = outer.modelfile_ctx.get(req["model"])
                     params = f"temperature 0.7\nnum_ctx {n}" if n else "temperature 0.7"
                     self._send(json.dumps({"parameters": params, "model_info": {}}).encode())
+                    return
+                if self.path == "/api/generate" and req.get("keep_alive") == 0:   # unload
+                    outer.unload_requests.append(req["model"])
+                    outer.loaded = [m for m in outer.loaded if m != req["model"]]
+                    self._send(json.dumps({"model": req["model"], "done": True, "done_reason": "unload"}).encode())
                     return
                 if self.path == "/api/generate":     # empty prompt = load the model
                     outer.load_requests.append(req)

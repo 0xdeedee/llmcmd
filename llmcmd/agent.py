@@ -10,6 +10,7 @@ import threading
 import time
 from datetime import date
 
+from . import ollama_server
 from . import plan as planfile
 from . import ui
 from .ollama_client import OllamaClient, OllamaError
@@ -218,6 +219,7 @@ class Cancelled(KeyboardInterrupt):
 
 
 DEFAULT_CTX = 16384
+MAX_CRASH_RECOVERIES = 3   # restarts of Ollama in a row (without a good reply between) before giving up
 BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}   # shown in the plan box, not as tool lines
 DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
 
@@ -296,6 +298,9 @@ class Agent:
         self.max_steps = max_steps  # 0 = unlimited
         self.context_mode = "compact"
         self.plan_min = DEFAULT_PLAN_MIN
+        self.auto_recover = True       # restart Ollama and repeat the request when its runner crashes
+        self.allow_start = True        # may start/restart `ollama serve` (off with --no-start)
+        self.recover_delay = 2.0       # seconds to wait before restarting, times the attempt number
         self.plans = planfile.PlanStore(ws.state_dir())
         self.plan: dict | None = None   # the plan of the current request, as saved to disk  # when the context fills up: "compact" (stubs + progress note) or "drop"
         self.verbose = verbose
@@ -696,6 +701,19 @@ class Agent:
         self._save_plan()
         return f"Progress of '{cur['title']}': {pct}%."
 
+    def _recover(self, err: Exception, attempt: int) -> None:
+        """Ollama (or its model runner) crashed: restart it, load the model again, and let the
+        caller repeat the request that failed."""
+        self.sink.notice(f"[Ollama crashed: {ui.short(str(err), 160)}]\n"
+                         f"[restarting Ollama and repeating the last request, attempt {attempt} of "
+                         f"{MAX_CRASH_RECOVERIES}]", "warn")
+        time.sleep(min(self.recover_delay * attempt, 3 * self.recover_delay))   # let a dying process go
+        try:
+            ollama_server.restart(self.client, self.model, self.num_ctx,
+                                  say=lambda s: self.sink.notice(s, "dim"), allow_start=self.allow_start)
+        except OllamaError as e:
+            self.sink.notice(f"Restart failed: {e}", "warn")   # the repeat will fail again and count
+
     # ------------------------------------------------------------------ plan on disk
     def _start_plan(self) -> None:
         self.plan = {"request": self._request, "model": self.model, "status": "in progress",
@@ -781,6 +799,7 @@ class Agent:
         out = self.sink
         final = ""
         nudged = False
+        crashes = 0
         steps = itertools.count() if not self.max_steps else range(self.max_steps)
         for _ in steps:
             if self.context_mode == "step":
@@ -820,6 +839,17 @@ class Agent:
                                              tools=[t.schema() for t in self.tools.values()],
                                              options=self.options, on_token=on_token)
             except OllamaError as e:
+                if self.auto_recover and ollama_server.is_crash(e) and not self.cancel.is_set():
+                    if st["mode"] == "print":
+                        out.reply_end()
+                    crashes += 1
+                    if crashes > MAX_CRASH_RECOVERIES:
+                        raise OllamaError(
+                            f"{e}\nOllama crashed {MAX_CRASH_RECOVERIES + 1} times in a row, so llmcmd stopped. "
+                            f"With a context of {self.num_ctx} tokens the model may be running out of memory: "
+                            f"try a smaller --ctx, then /resume to continue the plan.") from None
+                    self._recover(e, crashes)
+                    continue                  # repeat the same request; the plan carries on from here
                 if self.text_tools or not is_tool_format_error(e):
                     raise
                 # The server couldn't do native tool calling with this model. Switch this
@@ -841,6 +871,7 @@ class Agent:
             finally:
                 out.thinking_stop()
             stats = reply.pop("_stats", {})
+            crashes = 0                       # a good reply: the next crash starts counting again
             calls = reply.get("tool_calls") or []
             # Tool calls written as text: accepted when the reply starts like JSON, or
             # anywhere in the reply for models running in text tool mode.

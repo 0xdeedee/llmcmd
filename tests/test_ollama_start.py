@@ -46,12 +46,18 @@ def fake_ollama_binary(tmp_path, monkeypatch):
                 body = b'{{"version": "fake"}}'
                 self.send_response(200); self.send_header("Content-Length", str(len(body)))
                 self.end_headers(); self.wfile.write(body)
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                body = b'{{"done": true}}'
+                self.send_response(200); self.send_header("Content-Length", str(len(body)))
+                self.end_headers(); self.wfile.write(body)
         print("Listening on", host, port, flush=True)
         HTTPServer((host, int(port)), H).serve_forever()
         """))
     exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
     monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ.get('PATH', '')}")
     monkeypatch.setattr(ollama_server, "LOG_FILE", tmp_path / "ollama.log")
+    monkeypatch.setattr(ollama_server, "_owned", None)
     yield pidfile
     if pidfile.exists():
         try:
@@ -115,3 +121,51 @@ def test_verbose_default(fake_ollama, capsys, argv, config, shows_speed):
         cli._save_config(**config)
     cli.main(["--host", server.url, "-m", "qwen3:32b", "--once", *argv, "hi"])
     assert ("tok/s" in capsys.readouterr().out) is shows_speed
+
+
+def test_restart_restarts_a_server_llmcmd_started(fake_ollama_binary):
+    import time
+    client = OllamaClient(f"http://127.0.0.1:{free_port()}")
+    ollama_server.ensure_running(client, say=lambda s: None)
+    first = fake_ollama_binary.read_text()
+    said = []
+    ollama_server.restart(client, "qwen3:32b", 32768, say=said.append)
+    for _ in range(40):
+        if fake_ollama_binary.read_text() != first:
+            break
+        time.sleep(0.1)
+    assert fake_ollama_binary.read_text() != first and client.is_up()      # a new server process
+    assert "Restarting the Ollama server" in said[0] and "ready again" in said[-1]
+
+
+def test_restart_starts_ollama_again_when_it_died(fake_ollama_binary):
+    import time
+    client = OllamaClient(f"http://127.0.0.1:{free_port()}")
+    ollama_server.ensure_running(client, say=lambda s: None)
+    ollama_server._owned = None                          # as if someone else had started it …
+    os.kill(int(fake_ollama_binary.read_text()), signal.SIGKILL)   # … and then it crashed
+    for _ in range(40):
+        if not client.is_up(timeout=0.3):
+            break
+        time.sleep(0.1)
+    said = []
+    ollama_server.restart(client, "qwen3:32b", None, say=said.append)
+    assert client.is_up() and any("starting it" in s for s in said)
+
+
+def test_restart_of_a_remote_server_only_reports(monkeypatch):
+    client = OllamaClient("http://10.255.255.1:11434")
+    monkeypatch.setattr(client, "is_up", lambda timeout=2.0: False)
+    with pytest.raises(OllamaError, match="can't restart it from here"):
+        ollama_server.restart(client, "m", None, say=lambda s: None)
+
+
+def test_crash_messages_are_recognised():
+    yes = ['Ollama returned HTTP 500: Post "http://127.0.0.1:53160/v1/completions": EOF',
+           "llama runner process has terminated: signal: killed",
+           "Connection to Ollama failed: [Errno 104] Connection reset by peer",
+           "Cannot reach Ollama at http://localhost:11434 ([Errno 61] Connection refused)"]
+    no = ['model "nope" not found, try pulling it first', "registry.ollama.ai/x does not support tools",
+          "The server at http://x refused the login (HTTP 401)"]
+    assert all(ollama_server.is_crash(Exception(m)) for m in yes)
+    assert not any(ollama_server.is_crash(Exception(m)) for m in no)

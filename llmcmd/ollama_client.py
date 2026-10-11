@@ -152,6 +152,8 @@ class OllamaClient:
         except OllamaError as e:
             # a server that answers with an HTTP error (e.g. a login proxy) is still up
             return "HTTP" in str(e) or "refused the login" in str(e)
+        except (OSError, http.client.HTTPException):
+            return False                      # e.g. connection reset by a server that's going down
 
     def loaded_models(self) -> list[str]:
         """Models currently loaded in memory (GET /api/ps)."""
@@ -169,6 +171,12 @@ class OllamaClient:
         if num_ctx:
             payload["options"] = {"num_ctx": num_ctx}
         with self._request("/api/generate", payload, timeout=None) as r:
+            r.read()
+
+    def unload_model(self, model: str) -> None:
+        """Take a model out of memory now. Also ends its runner process, so a crashed or stuck
+        runner is replaced by a fresh one on the next request."""
+        with self._request("/api/generate", {"model": model, "keep_alive": 0, "stream": False}, timeout=60) as r:
             r.read()
 
     def model_ctx(self, model: str) -> int | None:
