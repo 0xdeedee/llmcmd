@@ -376,7 +376,15 @@ Built-in rules:
 
 llmcmd is built for long jobs, such as "go through all 300 source files and add license headers". It has **no step limit**. The model keeps calling tools until it says it's finished, and you can stop it any time with Esc.
 
-The one real limit is the model's **context window** (`--ctx`). By default it's the model's own `num_ctx` from its Modelfile, or 16k tokens if the model doesn't set one. When a conversation outgrows it, Ollama silently throws away the *oldest* part, which includes llmcmd's instructions and your original task. The model then forgets what it was doing. To prevent that, llmcmd shrinks the conversation itself before each request, in three stages:
+The one real limit is the model's **context window** (`--ctx`). By default it's the model's own `num_ctx` from its Modelfile, or 16k tokens if the model doesn't set one. When a conversation outgrows it, Ollama silently throws away the *oldest* part, which includes llmcmd's instructions and your original task. The model then forgets what it was doing. To prevent that, llmcmd first **drops what isn't needed any more**, oldest first, never the newest messages:
+
+- a file's earlier contents once it has been read again, written, edited, moved or deleted
+- results of a command, listing or search that was run again later with the same arguments (the old `make test` output, say)
+- failed or interrupted calls (permission denials stay, because they say what you want)
+- plan bookkeeping (`update_tasks`, `step_progress`)
+- the text inside finished write and edit calls, since the file is on disk
+
+The chat shows `[context: dropped N unneeded item(s) …]`. Only when that isn't enough does it shrink the rest, in three stages:
 
 1. **Stubs:** old tool outputs and old file contents that were written are replaced with short placeholders. The model can simply read the file again if it needs it.
 2. **Trimming:** a single huge output is cut in the middle, with a note telling the model to read that part by line range.

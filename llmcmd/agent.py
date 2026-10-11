@@ -172,6 +172,15 @@ _CONFIRM_STEP = re.compile(
     r"|user\b.{0,20}\b(?:review|feedback|ok|okay|accept\w*)|review by the user|feedback from the user)", re.I)
 
 
+def _norm_path(p) -> str:
+    if not isinstance(p, str) or not p.strip():
+        return ""
+    p = p.strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p.rstrip("/") or "."
+
+
 def _percent(v) -> int | None:
     try:
         return max(0, min(100, int(round(float(v)))))
@@ -229,7 +238,8 @@ class Cancelled(KeyboardInterrupt):
 DEFAULT_CTX = 16384
 MAX_CRASH_RECOVERIES = 3   # restarts of Ollama in a row (without a good reply between) before giving up
 MIN_CRASH_CTX = 8192       # after a crash the context shrinks to 75%, but never below this
-BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}   # shown in the plan box, not as tool lines
+BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}
+DROPPED = "(dropped: no longer needed)"   # an unneeded result in a round that still has needed ones   # shown in the plan box, not as tool lines
 DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
 
 PLAN_HINT = ("\n\n[llmcmd: this is a larger request. Before anything else, call update_tasks with a "
@@ -478,6 +488,15 @@ class Agent:
         high, target = int(self.num_ctx * 0.80), int(self.num_ctx * 0.55)
         if self._tokens() <= high:
             return
+        # first drop what isn't needed any more; only if that's not enough, shrink the rest
+        before = self._tokens()
+        dropped = self._prune_unneeded()
+        if dropped:
+            self.sink.notice(f"[context: dropped {dropped} unneeded item(s): old copies of files, repeated "
+                             f"commands, failed calls, plan updates, ~{before} → ~{self._tokens()} of "
+                             f"{self.num_ctx} tokens]", "dim")
+            if self._tokens() <= high:
+                return
         if self.context_mode in ("drop", "step"):
             self._drop_oldest(high, target)
             return
@@ -543,6 +562,85 @@ class Agent:
         if shrunk:
             self.sink.notice(f"[context: shrank {shrunk} old item(s), ~{before} → ~{self._tokens()} of "
                              f"{self.num_ctx} tokens]", "dim")
+
+    _DONT_KEEP = ("Error:", "Error ", "Skipped:", "Interrupted by user")
+    _REPEATABLE = {"list_dir", "find_files", "search_text", "file_info", "run_command", "read_file"}
+
+    def _prune_unneeded(self) -> int:
+        """Drop what the model doesn't need any more, oldest rounds first, newest messages untouched:
+        a file's contents once it was read again or changed, results of a call that was repeated with
+        the same arguments, failed/interrupted calls, plan bookkeeping, and the contents of finished
+        writes (the file is on disk). A round where nothing is left goes completely; otherwise only the
+        unneeded results are replaced by one line. Returns how many items were dropped."""
+        msgs = self.messages
+        recent_start = max(1, len(msgs) - self.KEEP_RECENT)
+        rounds, i = [], 1
+        while i < len(msgs):                      # (index of the call message, its result indexes)
+            m = msgs[i]
+            if m["role"] == "assistant" and m.get("tool_calls"):
+                j, res = i + 1, []
+                while j < len(msgs) and msgs[j]["role"] == "tool" and len(res) < len(m["tool_calls"]):
+                    res.append(j)
+                    j += 1
+                rounds.append((i, res))
+                i = j
+            else:
+                i += 1
+        later_sig: set = set()                    # calls made later (name + arguments)
+        later_full_read: set = set()              # files read in full later
+        later_changed: set = set()                # files written, edited, moved or deleted later
+        gone: set = set()                         # message indexes to delete
+        trimmed = 0
+        for i, res in reversed(rounds):
+            calls = msgs[i]["tool_calls"]
+            old = i < recent_start and all(r < recent_start for r in res)
+            unneeded = []
+            for c, tc in enumerate(calls):
+                fn = tc.get("function") or {}
+                name, args = fn.get("name", ""), _parse_args(fn.get("arguments"))
+                result = (msgs[res[c]].get("content") or "") if c < len(res) else ""
+                sig = (name, json.dumps(args, sort_keys=True, default=str))
+                path = _norm_path(args.get("path"))
+                u = False
+                if old:
+                    u = (name in BOOKKEEPING_TOOLS
+                         or result.startswith(self._DONT_KEEP)
+                         or (name in self._REPEATABLE and sig in later_sig)
+                         or (name == "read_file" and path and (path in later_full_read or path in later_changed)))
+                    if not u and name in ("write_file", "edit_file"):   # the file is on disk: drop the text
+                        for k in ("content", "old_text", "new_text"):
+                            if isinstance(args.get(k), str) and len(args[k]) > 400 \
+                                    and isinstance(fn.get("arguments"), dict):
+                                fn["arguments"][k] = f"<{len(args[k])} chars, in the file now>"
+                                trimmed += 1
+                unneeded.append(u)
+            for tc in calls:                      # this round counts as "later" for older rounds
+                fn = tc.get("function") or {}
+                name, args = fn.get("name", ""), _parse_args(fn.get("arguments"))
+                later_sig.add((name, json.dumps(args, sort_keys=True, default=str)))
+                path = _norm_path(args.get("path"))
+                if name == "read_file" and path and not args.get("start_line") and not args.get("end_line"):
+                    later_full_read.add(path)
+                if name in ("write_file", "edit_file", "delete_path") and path:
+                    later_changed.add(path)
+                if name == "move_path":
+                    later_changed.update(p for p in (_norm_path(args.get("source")),
+                                                     _norm_path(args.get("destination"))) if p)
+            if not any(unneeded):
+                continue
+            if all(unneeded) and len(res) == len(calls):
+                gone.add(i)
+                gone.update(res)
+            else:
+                for c, u in enumerate(unneeded):
+                    if u and c < len(res) and msgs[res[c]].get("content") != DROPPED:
+                        msgs[res[c]]["content"] = DROPPED
+                        trimmed += 1
+        if gone:
+            self.messages = [m for k, m in enumerate(msgs) if k not in gone]
+            if self.tasks:
+                self._refresh_plan_note("Unneeded messages were dropped.")
+        return trimmed + sum(1 for k in gone if msgs[k]["role"] == "tool")
 
     def _drop_oldest(self, high: int, target: int) -> None:
         """"drop" mode: delete the oldest messages outright, with no stubs or progress note.

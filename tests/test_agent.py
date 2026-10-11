@@ -405,3 +405,65 @@ def test_context_shrinks_to_fit_after_a_crash_but_not_below_8k(fake_ollama, work
     last = server.requests[-1]["messages"]
     chars = sum(len(m.get("content") or "") for m in last)
     assert chars < 8192 * 0.8 * agent.CHARS_PER_TOKEN           # shrunk to fit before the repeat
+
+
+def _round(name, result, **args):
+    return [{"role": "assistant", "content": "", "tool_calls": [call(name, **args)]},
+            {"role": "tool", "tool_name": name, "content": result}]
+
+
+def test_prune_drops_only_what_is_no_longer_needed(fake_ollama, workspace):
+    from llmcmd.agent import DROPPED
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    agent, sink = make_agent(server.url, workspace, num_ctx=32768)
+    A1, A2, B = "old a\n" * 100, "new a\n" * 100, "b stays\n" * 100
+    agent.messages += [{"role": "user", "content": "do the job"}]
+    agent.messages += _round("read_file", A1, path="src/a.c")                 # superseded by the edit below
+    agent.messages += _round("read_file", B, path="src/b.c")                  # unique: stays
+    agent.messages += _round("run_command", "exit 1\nFAIL", command="make test")   # repeated later
+    agent.messages += _round("read_file", "Error: no such file", path="nope.c")    # failed
+    agent.messages += _round("update_tasks", "Task list saved: 0 of 1 done.",
+                             tasks=[{"title": "x", "status": "in_progress"}])        # bookkeeping
+    agent.messages += _round("write_file", "Wrote src/c.c", path="src/c.c", content="int c;\n" * 200)
+    agent.messages += _round("edit_file", "Edited src/a.c", path="./src/a.c", old_text="old", new_text="new")
+    agent.messages += _round("run_command", "exit 0\nOK", command="make test")
+    agent.messages += [{"role": "assistant", "content": "Working on it."}]       # text to the user stays
+    agent.messages += _round("list_dir", "src/", path=".")                     # the newest 6 messages
+    agent.messages += _round("read_file", A2, path="src/a.c")                  # are never touched
+    agent.messages += _round("file_info", "file 1 KB", path="README.md")
+    dropped = agent._prune_unneeded()
+    text = "\n".join(str(m.get("content")) + str(m.get("tool_calls", "")) for m in agent.messages)
+    assert A1 not in text and "FAIL" not in text and "no such file" not in text   # gone completely
+    assert "Task list saved" not in text
+    assert B in text and A2 in text and "exit 0\nOK" in text and "Working on it." in text
+    assert "<1400 chars, in the file now>" in text and "Edited src/a.c" in text
+    assert DROPPED not in text                     # whole rounds went; no placeholders were needed
+    assert dropped == 5
+    assert agent._prune_unneeded() == 0            # nothing more to drop, nothing counted twice
+    # every remaining result still follows its call
+    for i, m in enumerate(agent.messages):
+        if m["role"] == "tool":
+            assert agent.messages[i - 1]["role"] in ("assistant", "tool")
+
+
+def test_pruning_comes_before_shrinking(fake_ollama, workspace):
+    (workspace / "a.txt").write_text("alpha line\n" * 300)                    # ~3.3k chars
+    (workspace / "b.txt").write_text("beta line\n" * 150)
+
+    def script(req, n):
+        steps = ([call("read_file", path="a.txt"), call("read_file", path="b.txt")]
+                 + [call("read_file", path="a.txt")] * 7       # the model keeps re-reading the same file
+                 + [call("list_dir", path="."), call("file_info", path="a.txt"), call("file_info", path="b.txt")])
+        if n < len(steps):
+            return {"tool_calls": [steps[n]]}
+        return {"content": "done"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=12288)
+    assert agent.ask("read things") == "done"
+    notes = [e[1] for e in sink.events if e[0] == "notice" and "[context:" in e[1]]
+    assert notes and all("dropped" in s and "unneeded" in s for s in notes)  # no stubs, no progress note
+    last = server.requests[-1]["messages"]
+    body = "\n".join(m.get("content") or "" for m in last)
+    assert body.count("alpha line") <= 3 * 300 and body.count("beta line") == 150   # b.txt kept whole
+    assert "removed to save context" not in body and "progress note" not in body
