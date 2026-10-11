@@ -203,3 +203,45 @@ def test_step_progress_needs_a_running_step_and_survives_list_updates(fake_ollam
     assert results[0].startswith("Error: no step is in progress")
     assert agent.tasks[0]["progress"] == 30 and agent.tasks[0]["note"] == "1 of 3"
     assert "- [>] Split main.c (30%, 1 of 3)" in (workspace / ".llmcmd" / "plan.md").read_text()
+
+
+def confirm_plan(*st):
+    return [{"title": t, "status": s} for t, s in
+            zip(["Write the parser", "Add tests", "Ask the user to confirm the changes"], st)]
+
+
+def test_users_reply_closes_the_confirmation_step(fake_ollama, workspace):
+    seen = []
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=confirm_plan("done", "done", "in_progress"))]}
+        if n == 1:
+            return {"content": "Parser and tests are done. Shall I keep these changes?"}
+        seen.append(req["messages"][-1]["content"])
+        return {"content": "Great, keeping them."}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask(BIG)
+    assert agent.tasks[2]["status"] == "in_progress"          # waiting for the user
+    assert agent.saved_plan()["status"] != "finished"
+    agent.ask("no, but fine")                                   # any answer settles it
+    saved = agent.saved_plan()
+    assert saved["status"] == "finished" and all(t["status"] == "done" for t in saved["tasks"])
+    assert '"Ask the user to confirm the changes", which is now marked done' in seen[0]
+    assert "- [x] Ask the user to confirm the changes" in (workspace / ".llmcmd" / "plan.md").read_text()
+
+
+def test_reply_does_not_close_steps_that_still_need_work(fake_ollama, workspace):
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=confirm_plan("done", "in_progress", "pending"))]}
+        return {"content": "Stopping here for now."}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask(BIG)
+    agent.ask("ok")
+    assert [t["status"] for t in agent.tasks] == ["done", "in_progress", "pending"]
+    assert not any("now marked done" in (m.get("content") or "") for m in server.requests[-1]["messages"])

@@ -440,7 +440,7 @@ class LlmcmdApp(App):
         saved = self.agent.saved_plan()        # the last plan, from an earlier session
         if saved:
             self._plan_view = (saved["tasks"], saved.get("request", ""))
-            self._plan_key = saved.get("started")
+            self._plan_key = saved.get("id") or saved.get("started")
         self.update_stats(dict(self.agent.stats))
         self.update_plan_box()
         if self._start_in_select:
@@ -593,7 +593,7 @@ class LlmcmdApp(App):
     def set_tasks(self, tasks: list[dict]) -> None:
         if tasks:   # an empty list just means "no plan for this request"; keep showing the last one
             plan = self.agent.plan or {}
-            key = plan.get("started")
+            key = plan.get("id") or plan.get("started")
             if key != self._plan_key and self._plan_view[0]:
                 # a new plan: the one shown so far moves down, under a separator
                 self._plan_history.insert(0, self._plan_view)

@@ -34,6 +34,8 @@ Guidelines:
 - For any request that takes several steps, FIRST call update_tasks with a short plan
   (3-10 concrete steps), then keep it current: mark a step "in_progress" when you start it
   and "done" when it's finished, and add steps you discover. The user sees the progress.
+  If the last step needs the user (e.g. "Ask the user to confirm"), end your turn with the
+  question; the user's reply marks that step done.
   While a step takes many tool calls, call step_progress now and then with how far along
   that step is (a percent estimate, e.g. after 3 of 12 files: 25).
 - When done, reply with a short summary of what you did. Be concise.
@@ -162,6 +164,12 @@ def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
     if env.isdigit() and int(env) > 0:
         return int(env), "OLLAMA_CONTEXT_LENGTH"
     return DEFAULT_CTX, "llmcmd's default"
+
+
+# plan steps that wait for the user rather than for work: closed by the user's next reply
+_CONFIRM_STEP = re.compile(
+    r"\b(confirm\w*|approv\w*|sign[- ]?off|(?:ask|check with|wait for|get)\b.{0,20}\b(?:user|feedback|ok|okay|go[- ]ahead)"
+    r"|user\b.{0,20}\b(?:review|feedback|ok|okay|accept\w*)|review by the user|feedback from the user)", re.I)
 
 
 def _percent(v) -> int | None:
@@ -328,6 +336,7 @@ class Agent:
         self._plan_note: dict | None = None
         self._request = ""
         self.plan = None
+        self._turn_finished = False
         self.messages: list[dict] = [{
             "role": "system",
             "content": SYSTEM_PROMPT.format(
@@ -716,7 +725,7 @@ class Agent:
 
     # ------------------------------------------------------------------ plan on disk
     def _start_plan(self) -> None:
-        self.plan = {"request": self._request, "model": self.model, "status": "in progress",
+        self.plan = {"id": os.urandom(6).hex(), "request": self._request, "model": self.model, "status": "in progress",
                      "started": time.strftime("%Y-%m-%d %H:%M:%S"), "tasks": [], "changed_files": []}
 
     def _save_plan(self, status: str | None = None) -> None:
@@ -741,6 +750,22 @@ class Agent:
         self.plan = dict(saved, changed_files=list(saved.get("changed_files") or []))
         self.sink.tasks_updated(list(self.tasks))     # the same plan as on disk: no separator
         return self.ask(planfile.resume_prompt(saved), _resuming=True)
+
+    def _close_confirmations(self) -> list[str]:
+        """The user replied after the model finished its turn. If all that's left of the plan is
+        waiting for the user (confirm, approve, review, feedback …), the reply settles it, whatever it
+        says: mark those steps done. Returns their titles."""
+        finished, self._turn_finished = self._turn_finished, False
+        open_steps = [t for t in self.tasks if t["status"] != "done"]
+        if not finished or not open_steps or not all(_CONFIRM_STEP.search(t["title"]) for t in open_steps):
+            return []
+        for t in open_steps:
+            t["status"] = "done"
+            t.pop("progress", None)
+            t.pop("note", None)
+        self.sink.tasks_updated(list(self.tasks))
+        self._save_plan("finished")
+        return [t["title"] for t in open_steps]
 
     def task_progress(self) -> tuple[int, int, str | None]:
         """(done, total, title of the task in progress) for status displays."""
@@ -771,6 +796,7 @@ class Agent:
     def ask(self, text: str, _resuming: bool = False) -> str:
         out = self.sink
         self.cancel.clear()
+        closed = [] if _resuming else self._close_confirmations()
         if self.tasks and all(t["status"] == "done" for t in self.tasks):
             self.tasks = []               # a finished plan doesn't carry over to the next request
             out.tasks_updated([])
@@ -786,7 +812,11 @@ class Agent:
             out.tasks_updated([])
             if self._plan_note in self.messages:
                 self.messages.remove(self._plan_note)
-        self._request_msg = {"role": "user", "content": text + (PLAN_HINT if big else "")}
+        note = ""
+        if closed:
+            note = ("\n\n[llmcmd: this reply answers the plan step "
+                    + ", ".join(f'"{c}"' for c in closed) + ", which is now marked done.]")
+        self._request_msg = {"role": "user", "content": text + note + (PLAN_HINT if big else "")}
         self.messages.append(self._request_msg)
         try:
             return self._loop(big)
@@ -901,6 +931,7 @@ class Agent:
             self.messages.append(reply)
             final = reply.get("content", "") or final
             if not calls:
+                self._turn_finished = True    # the model ended its turn (e.g. asking for confirmation)
                 return final
             # a larger request should start with a plan; remind the model once if it skipped it
             plan_now = any((tc.get("function") or {}).get("name") == "update_tasks" for tc in calls)

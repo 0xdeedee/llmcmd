@@ -478,3 +478,31 @@ async def test_new_plan_goes_on_top_of_the_older_one_with_a_separator(fake_ollam
         firsts = [lines[i + 1] for i, l in enumerate(lines) if "earlier plan" in l]
         assert lines[0].startswith("Third job") and firsts[0].startswith("New job") and firsts[1] == "Old job"
         await pilot.press("ctrl+d")
+
+
+async def test_confirmation_step_turns_green_when_the_user_answers(fake_ollama, workspace):
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("update_tasks", tasks=[{"title": "Do the work", "status": "done"},
+                                                               {"title": "Get user approval", "status": "pending"}])]}
+        if n == 1:
+            return {"content": "Done. Do you approve?"}
+        return {"content": "Thanks!"}
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(130, 34)) as pilot:
+        await pilot.pause(0.2)
+        await type_text(pilot, "do it")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert "· Get user approval" in str(app.query_one("#plantext").render())
+        await type_text(pilot, "yes")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        text = app.query_one("#plantext").render()
+        assert "✓ Get user approval" in str(text)
+        assert any(s.style and "green" in str(s.style) for s in text.spans
+                   if str(text)[s.start:s.end] == "✓ Get user approval")
+        assert str(app.query_one("#planbox").border_title).strip() == "plan ✓"
+        await pilot.press("ctrl+d")
