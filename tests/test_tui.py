@@ -290,6 +290,7 @@ async def test_unfinished_plan_is_offered_and_resumed(fake_ollama, workspace):
         await wait_idle(pilot, app)
         assert agent.saved_plan()["status"] == "finished"
         assert "task 2 of 2 completed" in app.query_one("#frame").border_subtitle
+        assert "earlier plan" not in str(app.query_one("#plantext").render())   # resumed: the same plan
         await type_text(pilot, "/plan")
         await pilot.press("enter")
         await pilot.pause(0.1)
@@ -432,4 +433,48 @@ async def test_step_bar_shows_progress_of_the_running_step(fake_ollama, workspac
         head, bar = seen["next"].splitlines()
         assert head == "step 3/3" and "40%" not in bar                      # a new step starts from nothing
         assert "(40%" not in (workspace / ".llmcmd" / "plan.md").read_text()  # only while it was running
+        await pilot.press("ctrl+d")
+
+
+async def test_new_plan_goes_on_top_of_the_older_one_with_a_separator(fake_ollama, workspace):
+    from llmcmd.plan import PlanStore
+    PlanStore(workspace / ".llmcmd").save({
+        "request": "Old job", "status": "finished", "started": "2026-10-10 20:00:00", "changed_files": [],
+        "tasks": [{"title": "Old step A", "status": "done"}, {"title": "Old step B", "status": "done"}]})
+
+    def plan(title, *st):
+        return [{"title": f"{title} {i}", "status": s} for i, s in enumerate(st, 1)]
+
+    def script(req, n):
+        steps = [
+            {"tool_calls": [call("update_tasks", tasks=plan("New", "in_progress", "pending"))]},
+            {"tool_calls": [call("update_tasks", tasks=plan("New", "done", "in_progress"))]},   # same plan
+            {"content": "ok"},
+            {"tool_calls": [call("update_tasks", tasks=plan("Third", "in_progress"))]},
+            {"content": "ok"},
+        ]
+        return steps[n]
+
+    server = fake_ollama(script)
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(130, 40)) as pilot:
+        await pilot.pause(0.2)
+        text = lambda: str(app.query_one("#plantext").render())
+        assert "earlier plan" not in text() and "Old step A" in text()
+        await type_text(pilot, "New job " + "with several parts " * 12)
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        lines = text().splitlines()
+        sep = next(i for i, l in enumerate(lines) if "earlier plan" in l)
+        assert lines[0].startswith("New job") and "✓ New 1" in lines[1] and "▸ New 2" in lines[2]
+        assert lines[sep].startswith("── earlier plan 2/2 ") and lines[sep].endswith("─")
+        assert lines[sep + 1] == "Old job" and "✓ Old step A" in lines[sep + 2]
+        assert text().count("earlier plan") == 1                   # one plan, updated twice: one separator
+        assert str(app.query_one("#planbox").border_title).strip() == "plan 1/2"   # title: the new plan
+        await type_text(pilot, "Third job " + "with several parts " * 12)
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        lines = text().splitlines()
+        firsts = [lines[i + 1] for i, l in enumerate(lines) if "earlier plan" in l]
+        assert lines[0].startswith("Third job") and firsts[0].startswith("New job") and firsts[1] == "Old job"
         await pilot.press("ctrl+d")

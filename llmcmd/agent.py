@@ -673,9 +673,9 @@ class Agent:
                 t.pop("progress", None)        # progress belongs to the running step only
                 t.pop("note", None)
         self.tasks = clean
-        self.sink.tasks_updated(list(clean))
         if self.plan is None:
-            self._start_plan()
+            self._start_plan()                # before the UI hears about it, so it knows which plan this is
+        self.sink.tasks_updated(list(clean))
         self._save_plan()
         done, total, current = self.task_progress()
         note = ""
@@ -738,8 +738,8 @@ class Agent:
         if not saved:
             return ""
         self.tasks = [dict(t) for t in saved["tasks"]]
-        self.sink.tasks_updated(list(self.tasks))
         self.plan = dict(saved, changed_files=list(saved.get("changed_files") or []))
+        self.sink.tasks_updated(list(self.tasks))     # the same plan as on disk: no separator
         return self.ask(planfile.resume_prompt(saved), _resuming=True)
 
     def task_progress(self) -> tuple[int, int, str | None]:

@@ -319,6 +319,7 @@ class TuiSink(ui.Sink):
 # ---------------------------------------------------------------------------- app
 class LlmcmdApp(App):
     TITLE = "llmcmd"
+    PLAN_HISTORY = 5                              # earlier plans kept in the plan box, under the current one
     CSS = """
     Screen { background: $background; }
     #frame {
@@ -407,6 +408,8 @@ class LlmcmdApp(App):
         self._preloading = False
         self._last_stats: dict = {}
         self._plan_view: tuple[list[dict], str] = ([], "")   # (steps, request) of the last plan
+        self._plan_key = None                     # which plan that is (its start time)
+        self._plan_history: list[tuple[list[dict], str]] = []   # earlier plans, newest first
         self.show_plan_box = bool(load_config().get("plan_box", True))
         self._plan_follow: tuple | None = None    # which running step the plan box last scrolled to
         self._spin_label = "thinking"
@@ -437,6 +440,7 @@ class LlmcmdApp(App):
         saved = self.agent.saved_plan()        # the last plan, from an earlier session
         if saved:
             self._plan_view = (saved["tasks"], saved.get("request", ""))
+            self._plan_key = saved.get("started")
         self.update_stats(dict(self.agent.stats))
         self.update_plan_box()
         if self._start_in_select:
@@ -513,18 +517,12 @@ class LlmcmdApp(App):
         box.border_title = " plan ✓ " if done == len(tasks) else f" plan {done}/{len(tasks)} "
         width = 35                               # leaves a column for the scrollbar
         t = Text()
-        if request:
-            r = " ".join(request.split())
-            t.append(r if len(r) <= width else r[: width - 1] + "…", style="italic dim")
-            t.append("\n")
-        styles = {"done": "green dim", "in_progress": "bold yellow", "pending": ""}
-        for i, task in enumerate(tasks):
-            line = ui.PLAN_ICONS.get(task["status"], "·") + " " + task["title"]
-            if len(line) > width:
-                line = line[: width - 1] + "…"
-            t.append(line, style=styles.get(task["status"], ""))
-            if i < len(tasks) - 1:
-                t.append("\n")
+        self._render_plan(t, tasks, request, width, current=True)
+        for old_tasks, old_request in self._plan_history:
+            done_old = sum(x["status"] == "done" for x in old_tasks)
+            label = f" earlier plan {done_old}/{len(old_tasks)} "
+            t.append("\n" + "─" * 2 + label + "─" * max(0, width - 2 - len(label)) + "\n", style="dim")
+            self._render_plan(t, old_tasks, old_request, width, current=False)
         self.query_one("#plantext", Static).update(t)
         self._update_step_bar()
         # follow the work: when another step starts, scroll it into view (a couple of done steps above it)
@@ -536,6 +534,23 @@ class LlmcmdApp(App):
             line = cur + (1 if request else 0)
             self.call_after_refresh(scroll.scroll_to, y=max(0, line - 2), animate=False)
         self.call_after_refresh(self._plan_subtitle)
+
+    @staticmethod
+    def _render_plan(t: Text, tasks: list[dict], request: str, width: int, current: bool) -> None:
+        """One plan in the plan box: its request, then its steps. Earlier plans are dimmed."""
+        if request:
+            r = " ".join(request.split())
+            t.append(r if len(r) <= width else r[: width - 1] + "…", style="italic dim")
+            t.append("\n")
+        styles = ({"done": "green dim", "in_progress": "bold yellow", "pending": ""} if current
+                  else {"done": "dim", "in_progress": "dim", "pending": "dim"})
+        for i, task in enumerate(tasks):
+            line = ui.PLAN_ICONS.get(task["status"], "·") + " " + task["title"]
+            if len(line) > width:
+                line = line[: width - 1] + "…"
+            t.append(line, style=styles.get(task["status"], ""))
+            if i < len(tasks) - 1:
+                t.append("\n")
 
     def _update_step_bar(self) -> None:
         """Progress of the running step. Without an estimate from the model, a block slides along
@@ -578,6 +593,12 @@ class LlmcmdApp(App):
     def set_tasks(self, tasks: list[dict]) -> None:
         if tasks:   # an empty list just means "no plan for this request"; keep showing the last one
             plan = self.agent.plan or {}
+            key = plan.get("started")
+            if key != self._plan_key and self._plan_view[0]:
+                # a new plan: the one shown so far moves down, under a separator
+                self._plan_history.insert(0, self._plan_view)
+                del self._plan_history[self.PLAN_HISTORY:]
+            self._plan_key = key
             self._plan_view = ([dict(t) for t in tasks], plan.get("request") or self.agent._request)
             self.update_plan_box()
         new_plan = len(tasks) != self._shown_plan_size
