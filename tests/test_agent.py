@@ -336,8 +336,9 @@ def test_crash_restarts_ollama_and_repeats_the_request(fake_ollama, workspace):
         if n == 1:
             return {"_error": CRASH}             # the runner dies in the middle of the plan
         if n == 2:
-            # the very same conversation is sent again, nothing lost
+            # the very same conversation is sent again, nothing lost, with a smaller context
             assert req["messages"] == server.requests[1]["messages"]
+            assert req["options"] == {"num_ctx": 24576} and server.requests[1]["options"] == {"num_ctx": 32768}
             return {"tool_calls": [call("update_tasks", tasks=[{"title": "Step one", "status": "done"},
                                                                {"title": "Step two", "status": "done"}])]}
         return {"content": "all done"}
@@ -348,9 +349,11 @@ def test_crash_restarts_ollama_and_repeats_the_request(fake_ollama, workspace):
     assert agent.ask("do two steps") == "all done"
     assert server.unload_requests == ["qwen3:32b"]                       # crashed runner ended …
     assert server.load_requests[-1] == {"model": "qwen3:32b", "prompt": "", "stream": False,
-                                        "options": {"num_ctx": 32768}}  # … model loaded again
+                                        "options": {"num_ctx": 24576}}  # … loaded again, 75% context
+    assert agent.num_ctx == 24576 and agent.stats["ctx_max"] == 24576
     notices = " ".join(e[1] for e in sink.events if e[0] == "notice")
     assert "Ollama crashed" in notices and "attempt 1 of 3" in notices and "ready again" in notices
+    assert "context reduced from 32768 to 24576 tokens" in notices
     assert all(t["status"] == "done" for t in agent.tasks)
 
 
@@ -366,8 +369,8 @@ def test_gives_up_after_repeated_crashes_and_keeps_the_plan(fake_ollama, workspa
     server = fake_ollama(script)
     agent, sink = make_agent(server.url, workspace, num_ctx=131072)
     agent.recover_delay = 0
-    with pytest.raises(OllamaError, match="(?s)crashed 4 times in a row.*131072 tokens.*/resume"):
-        agent.ask("x" * 300)
+    with pytest.raises(OllamaError, match="(?s)crashed 4 times in a row.*55296 tokens.*/resume"):
+        agent.ask("x" * 300)                 # 131072 → 98304 → 73728 → 55296
     assert len(server.requests) == 1 + 4 and len(server.unload_requests) == 3
     assert agent.saved_plan()["tasks"] == [{"title": "A", "status": "in_progress"}]
 
@@ -381,3 +384,24 @@ def test_other_server_errors_are_not_treated_as_crashes(fake_ollama, workspace):
     with pytest.raises(OllamaError, match="not found"):
         agent.ask("hi")
     assert server.unload_requests == [] and len(server.requests) == 1
+
+
+def test_context_shrinks_to_fit_after_a_crash_but_not_below_8k(fake_ollama, workspace):
+    (workspace / "big.txt").write_text("data line\n" * 3000)       # ~30k chars ≈ 9k tokens
+
+    def script(req, n):
+        if n == 0:
+            return {"tool_calls": [call("read_file", path="big.txt")]}
+        if n in (1, 2, 3):
+            return {"_error": CRASH}
+        return {"content": "done"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace, num_ctx=16384)
+    agent.recover_delay = 0
+    assert agent.ask("read it") == "done"
+    sizes = [r["options"]["num_ctx"] for r in server.requests]
+    assert sizes == [16384, 16384, 12288, 9216, 8192]          # 75% each time, floor 8K
+    last = server.requests[-1]["messages"]
+    chars = sum(len(m.get("content") or "") for m in last)
+    assert chars < 8192 * 0.8 * agent.CHARS_PER_TOKEN           # shrunk to fit before the repeat

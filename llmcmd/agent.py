@@ -228,6 +228,7 @@ class Cancelled(KeyboardInterrupt):
 
 DEFAULT_CTX = 16384
 MAX_CRASH_RECOVERIES = 3   # restarts of Ollama in a row (without a good reply between) before giving up
+MIN_CRASH_CTX = 8192       # after a crash the context shrinks to 75%, but never below this
 BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}   # shown in the plan box, not as tool lines
 DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
 
@@ -717,6 +718,17 @@ class Agent:
                          f"[restarting Ollama and repeating the last request, attempt {attempt} of "
                          f"{MAX_CRASH_RECOVERIES}]", "warn")
         time.sleep(min(self.recover_delay * attempt, 3 * self.recover_delay))   # let a dying process go
+        # Crashes mid-task are nearly always memory: the model plus its context didn't fit. A smaller
+        # context needs less; the conversation is shrunk to fit it before the request is repeated.
+        if self.num_ctx and self.num_ctx > MIN_CRASH_CTX:
+            old = self.num_ctx
+            self.num_ctx = max(MIN_CRASH_CTX, int(old * 0.75) // 1024 * 1024)
+            if self.fixed_ctx:
+                self.fixed_ctx = self.num_ctx
+            self.ctx_source = "reduced after a crash"
+            self.stats["ctx_max"] = self.num_ctx
+            self.sink.notice(f"[context reduced from {old} to {self.num_ctx} tokens for this session, "
+                             f"so the model needs less memory]", "warn")
         try:
             ollama_server.restart(self.client, self.model, self.num_ctx,
                                   say=lambda s: self.sink.notice(s, "dim"), allow_start=self.allow_start)

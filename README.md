@@ -532,10 +532,21 @@ Ollama isn't running and llmcmd couldn't start it. For a local address, llmcmd s
 Ollama's model runner crashed in the middle of a request, most often because the model and its context didn't fit in memory. llmcmd recovers by itself:
 
 1. It restarts Ollama. If llmcmd started the server, it restarts the whole server; if Ollama isn't answering at all, it starts it. If Ollama runs as the app or a service, llmcmd unloads the model, which ends the crashed runner.
-2. It loads the model again with the same context size.
+2. It loads the model again with a **smaller context**: 75% of the previous size, never below 8K, for the rest of the session. A smaller context needs less memory. The conversation is shrunk to fit the new size first.
 3. It repeats the request that failed, so the plan carries on where it was.
 
-After 3 restarts in a row without a good reply, it stops and keeps the plan. Then lower the context (`--ctx 65536` instead of 131072, say) and type `/resume`. `--no-recover` turns the automatic restart off. llmcmd never restarts an Ollama on another machine; it only unloads the model there.
+After 3 restarts in a row without a good reply, it stops and keeps the plan. Then lower the context further (`--ctx 32768`, say) and type `/resume`.
+
+**Why it tends to happen when the context is nearly full.** The memory for the context grows as the conversation grows. It peaks around 80% full, which is just when llmcmd shrinks the conversation, and shrinking makes Ollama re-read the whole remaining prompt at once. A 32B model with a 128K context needs roughly 20 GB for the model plus 30+ GB for the context, more than a 64 GB Mac lets the GPU use by default. What helps, most effective first:
+
+- **Halve the context memory.** When llmcmd starts Ollama itself, it sets `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`: the context cache in 8 bits instead of 16, with hardly any quality loss. Your own values win. If you run the Ollama app instead, set them once and restart the app:
+  ```bash
+  launchctl setenv OLLAMA_FLASH_ATTENTION 1
+  launchctl setenv OLLAMA_KV_CACHE_TYPE q8_0      # or q4_0: a quarter of the memory, slightly lower quality
+  ```
+  For `ollama serve` or a Linux service, set them as environment variables.
+- **Use a context that fits**: `--ctx 65536` is often enough, and the statistics box shows how much of it you actually use.
+- **On a Mac, let the GPU use more memory** (macOS keeps about a quarter of it back by default). For example, on a 64 GB Mac: `sudo sysctl iogpu.wired_limit_mb=57344`. This lasts until the next reboot; leave enough for macOS itself. `--no-recover` turns the automatic restart off. llmcmd never restarts an Ollama on another machine; it only unloads the model there.
 
 **"Ollama has no models"**
 Pull one: `ollama pull qwen3:32b`.

@@ -169,3 +169,21 @@ def test_crash_messages_are_recognised():
           "The server at http://x refused the login (HTTP 401)"]
     assert all(ollama_server.is_crash(Exception(m)) for m in yes)
     assert not any(ollama_server.is_crash(Exception(m)) for m in no)
+
+
+def test_started_ollama_uses_less_memory_for_the_context(fake_ollama_binary, monkeypatch, tmp_path):
+    import subprocess as sp
+    seen = {}
+    real = sp.Popen
+
+    def spy(cmd, **kw):
+        seen.update(kw["env"])
+        return real(cmd, **kw)
+
+    monkeypatch.setattr(ollama_server.subprocess, "Popen", spy)
+    monkeypatch.delenv("OLLAMA_FLASH_ATTENTION", raising=False)
+    monkeypatch.setenv("OLLAMA_KV_CACHE_TYPE", "q4_0")             # your own setting wins
+    said = []
+    ollama_server.ensure_running(OllamaClient(f"http://127.0.0.1:{free_port()}"), say=said.append)
+    assert seen["OLLAMA_FLASH_ATTENTION"] == "1" and seen["OLLAMA_KV_CACHE_TYPE"] == "q4_0"
+    assert "OLLAMA_FLASH_ATTENTION=1" in said[0] and "KV_CACHE" not in said[0]

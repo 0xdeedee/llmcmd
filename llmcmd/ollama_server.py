@@ -19,6 +19,9 @@ _MAC_APP_BINARIES = ["/Applications/Ollama.app/Contents/Resources/ollama",
                      str(Path.home() / "Applications/Ollama.app/Contents/Resources/ollama")]
 
 
+# used when llmcmd starts `ollama serve`, unless already set in the environment
+MEMORY_SETTINGS = {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "q8_0"}
+
 # set when this llmcmd started `ollama serve` itself, so it may also restart it
 _owned: subprocess.Popen | None = None
 
@@ -109,8 +112,15 @@ def ensure_running(client: OllamaClient, say: Callable[[str], None] = print, wai
     u = urllib.parse.urlsplit(client.host)
     env = dict(os.environ)
     env["OLLAMA_HOST"] = f"{u.hostname or '127.0.0.1'}:{u.port or 11434}"
+    # Less memory for the context window: flash attention, and the context cache in 8 bits instead
+    # of 16 (half the size, hardly any quality loss; Ollama only uses it with flash attention).
+    # Settings you made yourself win.
+    tuned = [k for k, v in MEMORY_SETTINGS.items() if k not in env]
+    for k in tuned:
+        env[k] = MEMORY_SETTINGS[k]
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    say(f"Ollama is not running; starting it ({exe} serve) …")
+    say(f"Ollama is not running; starting it ({exe} serve"
+        + (", " + " ".join(f"{k}={env[k]}" for k in tuned) if tuned else "") + ") …")
     t0 = time.monotonic()
     with open(LOG_FILE, "ab") as log:
         proc = subprocess.Popen([exe, "serve"], stdin=subprocess.DEVNULL, stdout=log, stderr=log,
