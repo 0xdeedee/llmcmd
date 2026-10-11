@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import REPO_URL, __version__, ui
 from . import config as hostcfg
-from .agent import CONTEXT_MODES, Agent
+from .agent import CONTEXT_MODES, THINK_LEVELS, Agent
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
 from .tools import Workspace
@@ -30,6 +30,7 @@ HELP = """Commands:
   /resume             continue an unfinished plan from an earlier session
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
+  /think [level]      how hard the model thinks: off, low, medium, high, max (remembered)
   /context [mode]     what to do with old context: compact (default), drop, or step
                       (delete each plan step's messages when it's done)
   /exit               quit (or Ctrl-D)
@@ -170,6 +171,8 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
     print(ui.bold(f"\nllmcmd {__version__}") + ui.dim(f"  model={agent.model}  root={agent.ws.display(80)}"))
     print(ui.dim("★ ") + ui.blue(REPO_URL.removeprefix("https://")) + ui.dim("  star it if you like it"))
     print(ui.dim("Chat away. /help for commands, Ctrl-C interrupts, Ctrl-D or /exit quits.\n"))
+    if agent.instructions_file:
+        print(ui.dim(f"Project instructions: {agent.instructions_file} ({agent.instructions_lines} lines)\n"))
     note = ui.plan_notice(agent.saved_plan())
     if note and not first:
         print(ui.warn(note) + "\n")
@@ -197,7 +200,8 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                 print(HELP)
             elif cmd == "/clear":
                 agent.reset()
-                print(ui.dim("Conversation cleared."))
+                print(ui.dim("Conversation cleared." + (f" Project instructions reloaded from "
+                                                        f"{agent.instructions_file}." if agent.instructions_file else "")))
             elif cmd == "/models":
                 try:
                     for m in client.list_models():
@@ -243,6 +247,16 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     print("\n".join("  " + l for l in ui.task_lines(agent.tasks)))
                 else:
                     print(ui.dim("No task list yet. The model creates one for requests with several steps."))
+            elif cmd == "/think":
+                if arg in THINK_LEVELS or arg == "default":
+                    agent.think = None if arg == "default" else arg
+                    _save_config(think=agent.think)
+                    print(ui.dim(f"thinking: {agent.think or 'model default'} (remembered for next time)"))
+                elif arg:
+                    print(ui.red(f"Unknown level {arg}. Use: {', '.join(THINK_LEVELS)} or default"))
+                else:
+                    print(ui.dim(f"thinking: {agent.think or 'model default'}. "
+                                 f"Set with /think {'|'.join(THINK_LEVELS)} or /think default"))
             elif cmd == "/context":
                 if arg in CONTEXT_MODES:
                     agent.context_mode = arg
@@ -397,6 +411,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     p.add_argument("-v", "--verbose", action="store_true",
                    help="statistics box and full tool output (on by default; /verbose switches and remembers it)")
     p.add_argument("--no-verbose", action="store_true", help="turn verbose mode off for this run")
+    p.add_argument("--think", choices=THINK_LEVELS, default=None,
+                   help="how hard the model thinks before answering (Ollama's think): off, low, medium, "
+                        "high, max. Default: the model's own (env LLMCMD_THINK; /think switches and "
+                        "remembers it)")
     p.add_argument("--no-recover", action="store_true",
                    help="when Ollama or its model runner crashes mid-task, stop instead of restarting it, "
                         "loading the model again and repeating the request")
@@ -509,6 +527,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                   verbose=verbose)
     agent.context_mode = context_mode
     agent.allow_start = not args.no_start
+    think = args.think or os.environ.get("LLMCMD_THINK", "").strip().lower() or _load_config().get("think")
+    if think and think not in THINK_LEVELS:
+        sys.exit(ui.red(f"Unknown think level {think!r}. Use: {', '.join(THINK_LEVELS)}"))
+    agent.think = think or None
     agent.auto_recover = not args.no_recover
     if args.plan_min is not None:
         agent.plan_min = max(0, args.plan_min)

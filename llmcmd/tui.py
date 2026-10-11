@@ -25,7 +25,7 @@ from textual.widgets import Button, Input, Markdown, OptionList, Static, TextAre
 from textual.widgets.option_list import Option
 
 from . import REPO_URL, __version__, ui
-from .agent import CONTEXT_MODES, Agent
+from .agent import CONTEXT_MODES, THINK_LEVELS, Agent
 from .ollama_client import OllamaClient, OllamaError
 
 HELP = """\
@@ -44,6 +44,7 @@ HELP = """\
 /resume           continue an unfinished plan from an earlier session
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
+/think [level]    how hard the model thinks: off, low, medium, high, max (remembered)
 /context [mode]   old context: compact (default), drop, or step (forget each finished plan step)
 /exit             quit (or Ctrl-D)
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
@@ -459,6 +460,10 @@ class LlmcmdApp(App):
         inp.focus()
         self._set_status()
         self.preload()
+        if self.agent.instructions_file and not getattr(self, "_instr_shown", False):
+            self._instr_shown = True
+            self.add_line(Text(f"Project instructions: {self.agent.instructions_file} "
+                               f"({self.agent.instructions_lines} lines)", style="dim"), "notice")
         if not getattr(self, "_plan_checked", False):
             self._plan_checked = True
             note = ui.plan_notice(self.agent.saved_plan())
@@ -574,7 +579,8 @@ class LlmcmdApp(App):
         self._layout_side()
         if not self.agent.verbose:
             return
-        box.border_title = f" {self.agent.model or 'stats'} "
+        box.border_title = (f" {self.agent.model or 'stats'}"
+                            + (f" · think {self.agent.think}" if self.agent.think else "") + " ")
         if not stats.get("rounds"):
             lines = ["speed   –", f"context ~{ui._k(stats.get('ctx_used') or self.agent._tokens())}"
                      + (f" / {ui._k(stats['ctx_max'])}" if stats.get("ctx_max") else ""),
@@ -822,7 +828,8 @@ class LlmcmdApp(App):
             self._chat().remove_children()
             self.transcript.clear()
             self.last_reply = ""
-            say("Conversation cleared.")
+            say("Conversation cleared." + (f" Project instructions reloaded from {a.instructions_file}."
+                                           if a.instructions_file else ""))
         elif cmd == "/model" and not arg:
             self.pick_model()
         elif cmd == "/model":
@@ -901,6 +908,17 @@ class LlmcmdApp(App):
                 n = text.count("\n") + 1
                 say(f"Copied {'the whole conversation' if arg == 'all' else 'the last reply'} "
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
+        elif cmd == "/think":
+            if arg in THINK_LEVELS or arg == "default":
+                a.think = None if arg == "default" else arg
+                self.save_config(think=a.think)
+                self.update_stats(self._last_stats)
+                say(f"thinking: {a.think or 'model default'} (remembered for next time)")
+            elif arg:
+                say(f"Unknown level {arg}. Use: {', '.join(THINK_LEVELS)} or default", "red")
+            else:
+                say(f"thinking: {a.think or 'model default'}. "
+                    f"Set with /think {'|'.join(THINK_LEVELS)} or /think default")
         elif cmd == "/context":
             if arg in CONTEXT_MODES:
                 a.context_mode = arg

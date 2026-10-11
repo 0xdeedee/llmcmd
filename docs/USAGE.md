@@ -127,6 +127,7 @@ The model only knows what it reads and what you tell it. Good requests are speci
 
 More tips:
 - **Name files and folders** when you know them. It saves the model a search.
+- **Put standing rules in `LLMCMD.md`** in the project root (how to build and test, folders not to touch). llmcmd reads it at every start, so you don't repeat it in each request.
 - **Say how to verify.** "…and run the tests" makes the model check its own work.
 - **One goal per request** gives the most reliable results. Big jobs are fine too; see [Big jobs](#8-big-jobs).
 - **Multi-line requests:** end a line with `\` and press Enter to continue on the next line. The input box grows as you type.
@@ -175,9 +176,9 @@ $> convert every tab-indented .py file in scripts/ to 4 spaces
 
 ## 6. Staying in control
 
-- **Everything stays in the project folder.** The model can't read or write outside the folder you started llmcmd in, or the one given with `-r`.
+- **The file tools stay in the project folder.** They can't read or write outside the folder you started llmcmd in, or the one given with `-r`. Shell commands start there too, but aren't sandboxed, which is why each program needs your approval.
 - **Changes need your OK the first time.** Reading and searching never ask. Writing, editing, moving and deleting ask once per kind of action. Shell commands ask once per program: `git` is asked about once, `make` once, `rm` once. See what you've approved with `/perms`, and reset it with `/reset-perms`.
-  > An approved program covers any command starting with it. After approving `git`, a command like `git status && rm -rf build` doesn't ask again.
+  > Every program in a command counts: after approving `git`, `git status && rm -rf build` still asks about `rm`. Inline code (`bash -c`, `python -c`, `curl … | sh`), `sudo` and `$(…)` are asked about every time.
 - **Esc stops everything, instantly**: the model's answer, the loop, and any running shell command.
 - **Use git as your safety net.** Commit before asking for a big change, then review the result with `git diff`. If you don't like it, `git checkout .` undoes the edits to existing files, and `git clean -n` lists new files the model created (`git clean -f` removes them).
 - **`-y` skips all permission prompts.** It's handy for trusted, scripted jobs. Use it with care in interactive sessions.
@@ -316,6 +317,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
 | `/verbose` | Statistics box (speed, context use, tokens) and full tool output: on by default, toggle is remembered |
+| `/think max` | Let the model think as hard as it can (`off`, `low`, `medium`, `high`, `max`, or `default`) |
 | `/context drop` | Delete old messages when the context fills up, instead of compacting them (`/context compact` switches back) |
 | `/context step` | Delete each plan step's tool calls and outputs as soon as the step is done |
 | `/exit` | Quit |
@@ -335,6 +337,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `--plain` | Classic scrolling chat |
 | `--no-verbose` | Verbose mode off for this run (it's on by default) |
 | `--no-start` | Don't start `ollama serve` automatically |
+| `--think max` | How hard the model thinks before answering |
 | `--context-mode drop` | Delete old messages instead of compacting them |
 
 ---

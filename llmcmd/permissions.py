@@ -63,17 +63,20 @@ class Permissions:
         if self.file.exists():
             self.file.unlink()
 
-    def check(self, key: str, summary: str) -> tuple[bool, str]:
-        """Return (allowed, note). Asks only if key was never approved."""
+    def check(self, key: str, summary: str, remember: bool = True) -> tuple[bool, str]:
+        """Return (allowed, note). Asks only if key was never approved. With remember=False
+        it asks every time and a "yes" counts for this call only."""
         if self.auto_approve:
             return True, ""
         self._load()  # another llmcmd instance in this folder may have approved it meanwhile
-        if key in self.approved:
+        if remember and key in self.approved:
             return True, ""
         choice, reason = self.asker(key, summary)
-        if choice == "y":
+        if choice == "y" and remember:
             self.approved.add(key)
             self._save()
+            return True, ""
+        if choice == "y":
             return True, ""
         if choice == "o":
             return True, ""

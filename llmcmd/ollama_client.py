@@ -209,6 +209,7 @@ class OllamaClient:
         tools: list[dict] | None = None,
         options: dict | None = None,
         on_token: Callable[[str], None] | None = None,
+        think: bool | str | None = None,
     ) -> dict:
         """Stream a chat turn. Calls on_token for each text chunk.
 
@@ -220,6 +221,8 @@ class OllamaClient:
             payload["tools"] = tools
         if options:
             payload["options"] = options
+        if think is not None:
+            payload["think"] = think        # False, True, or a level such as "high"
 
         content_parts: list[str] = []
         thinking_parts: list[str] = []

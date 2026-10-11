@@ -506,3 +506,36 @@ async def test_confirmation_step_turns_green_when_the_user_answers(fake_ollama, 
                    if str(text)[s.start:s.end] == "✓ Get user approval")
         assert str(app.query_one("#planbox").border_title).strip() == "plan ✓"
         await pilot.press("ctrl+d")
+
+
+async def test_think_command_sets_and_remembers_the_level(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    agent.verbose = True
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause(0.2)
+        await type_text(pilot, "/think max")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert agent.think == "max" and cli._load_config()["think"] == "max"
+        assert "think max" in str(app.query_one("#stats").border_title)
+        await type_text(pilot, "hello")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert server.requests[-1]["think"] == "max"
+        await type_text(pilot, "/think default")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert agent.think is None and cli._load_config()["think"] is None
+        await pilot.press("ctrl+d")
+
+
+async def test_startup_shows_the_project_instructions_file(fake_ollama, workspace):
+    (workspace / "LLMCMD.md").write_text("Use 4-space indents.\n")
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    async with app.run_test(size=(110, 30)) as pilot:
+        await pilot.pause(0.3)
+        chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
+        assert "Project instructions: LLMCMD.md (1 lines)" in chat
+        await pilot.press("ctrl+d")

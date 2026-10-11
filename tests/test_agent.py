@@ -467,3 +467,54 @@ def test_pruning_comes_before_shrinking(fake_ollama, workspace):
     body = "\n".join(m.get("content") or "" for m in last)
     assert body.count("alpha line") <= 3 * 300 and body.count("beta line") == 150   # b.txt kept whole
     assert "removed to save context" not in body and "progress note" not in body
+
+
+def test_think_level_is_sent_to_ollama(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    agent, sink = make_agent(server.url, workspace)
+    agent.ask("a")                                   # default: nothing sent, the model decides
+    agent.think = "max"
+    agent.ask("b")
+    agent.think = "off"
+    agent.ask("c")
+    assert "think" not in server.requests[0]
+    assert server.requests[1]["think"] == "max" and server.requests[2]["think"] is False
+
+
+def test_think_falls_back_when_the_model_refuses_it(fake_ollama, workspace):
+    def script(req, n):
+        if req.get("think") == "high":
+            return {"_error": (400, 'think value "high" is not supported for this model')}
+        if req.get("think") is True:
+            return {"_error": (400, '"tinyllama" does not support thinking')}
+        return {"content": "answered"}
+
+    server = fake_ollama(script)
+    agent, sink = make_agent(server.url, workspace)
+    agent.think = "high"
+    assert agent.ask("hi") == "answered"
+    assert [r.get("think") for r in server.requests] == ["high", True, None]
+    assert agent.ask("again") == "answered" and "think" not in server.requests[-1]   # remembered per model
+    notices = " ".join(e[1] for e in sink.events if e[0] == "notice")
+    assert "doesn't take the thinking level 'high'" in notices and "can't think" in notices
+
+
+def test_project_instructions_go_into_the_system_prompt(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    (workspace / "AGENTS.md").write_text("Never touch the output/ folder.\nRun tests with: make test\n")
+    (workspace / "CLAUDE.md").write_text("lower priority, not used")
+    agent, sink = make_agent(server.url, workspace)
+    assert agent.instructions_file == "AGENTS.md" and agent.instructions_lines == 2
+    agent.ask("hi")
+    system = server.requests[0]["messages"][0]["content"]
+    assert "<project_instructions>\nNever touch the output/ folder." in system and "lower priority" not in system
+    (workspace / "LLMCMD.md").write_text("x" * 13000)          # LLMCMD.md wins; long files are cut
+    agent.reset()
+    assert agent.instructions_file == "LLMCMD.md"
+    assert "[… cut: LLMCMD.md is 13000 characters" in agent.messages[0]["content"]
+
+
+def test_no_instructions_file_no_section(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    agent, sink = make_agent(server.url, workspace)
+    assert agent.instructions_file is None and "project_instructions" not in agent.messages[0]["content"]

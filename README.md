@@ -29,7 +29,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
   - an input box that grows with your text
   - copyable text everywhere
   - a `--plain` mode for classic terminals and scripts
-- 🛡️ **Safe by default.** The model is confined to the project folder, and changes need your OK the first time. Esc stops everything instantly, even a running shell command.
+- 🛡️ **Safe by default.** The file tools are confined to the project folder, every program in a shell command needs your OK the first time, and Esc stops everything instantly, even a running shell command.
 - 🪶 **Small.** About 3,000 lines of Python. Textual is the only required dependency; SSH support adds paramiko.
 
 <p align="center">
@@ -55,6 +55,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Command-line options](#command-line-options)
 - [Chat commands](#chat-commands)
 - [What the model can do](#what-the-model-can-do)
+- [Project instructions](#project-instructions)
 - [Permissions and safety](#permissions-and-safety)
 - [Big tasks and the context window](#big-tasks-and-the-context-window)
 - [Choosing a model](#choosing-a-model)
@@ -285,6 +286,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running (or restart it after a crash) |
 | `--no-recover` | | off | When Ollama's model runner crashes mid-task, stop instead of restarting Ollama and repeating the request |
 | `--plan-min CHARS` | `LLMCMD_PLAN_MIN` | `200` | Requests at least this long (or with 3+ lines) start with a plan saved to `.llmcmd/plan.md`. `0` turns it off. |
+| `--think LEVEL` | `LLMCMD_THINK` | model's default | How hard the model thinks before answering: `off`, `low`, `medium`, `high` or `max`, sent to Ollama as `think`. Models that don't take levels fall back to on/off, and models that can't think at all to none. |
 | `--context-mode MODE` | `LLMCMD_CONTEXT_MODE` | `compact` | What happens to old context: `compact` (stubs and a progress note when it fills up), `drop` (oldest deleted outright), or `step` (each plan step's messages deleted when the step is done). See [Big tasks](#big-tasks-and-the-context-window). |
 | `--version`, `-h` | | | Show the version or the help |
 
@@ -318,6 +320,7 @@ Type these in the input box:
 | `/planbox` | Hide or show the plan box on the right. The choice is remembered. |
 | `/resume` | Continue an unfinished plan from an earlier session |
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
+| `/think`, `/think high`, `/think default` | Show or set how hard the model thinks (`off`, `low`, `medium`, `high`, `max`). Remembered; shown in the statistics box's title. |
 | `/context`, `/context compact`, `/context drop`, `/context step` | Show or switch what happens to old context. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |
 
@@ -348,12 +351,29 @@ Some models write their tool calls as JSON text instead of using Ollama's tool-c
 
 When that happens, llmcmd switches that model to *text tool mode* and retries the step. In this mode the tools are described in the prompt, the model answers with a small JSON object, and llmcmd runs it. The switch is remembered per model in `~/.llmcmd/config.json`, so later sessions start in the right mode. Use `--text-tools` to force it.
 
+## Project instructions
+
+Put an **`LLMCMD.md`** (or `AGENTS.md`, or `CLAUDE.md`) in the project root, and llmcmd adds it to the model's instructions in every session. The first of those three that exists is used. Write in it what the model should always know about the project:
+
+```markdown
+# Notes for llmcmd
+- Python 3.12, run the tests with `pytest -q` before saying something is done.
+- Never touch `output/` or `inputs/`; they are generated / customer data.
+- Risk levels follow ISO/SAE 21434: impact 0–4 (SFOP), feasibility 0–4, risk 1–5.
+```
+
+The chat shows `Project instructions: LLMCMD.md (N lines)` at startup. Files longer than 12,000 characters are cut, and the model is told it can read the rest. After editing the file, `/clear` reloads it.
+
 ## Permissions and safety
 
 Tools that only look around never ask. Tools that change something ask **the first time** they're used in a project:
 
 - **File tools** ask once per tool: once for `write_file`, once for `delete_path`, and so on.
-- **Shell commands** ask once per program: once for `git`, once for `make`, once for `rm`, and so on.
+- **Shell commands** ask once per program: once for `git`, once for `make`, once for `rm`, and so on. **Every program in a command counts**, not just the first: after approving `git`, the command `git status && rm -rf build` still asks about `rm`. Commands are split at `;`, `&&`, `||`, `|` and `&`.
+- **Some commands are asked about every time** and never remembered, because one approval would allow anything:
+  - inline code: `bash -c …`, `sh -c …`, `python -c …`, `node -e …`, `perl -e …`, and a shell or interpreter reading from a pipe (`curl … | sh`)
+  - `sudo`, `su`, `doas`, `eval`
+  - command substitution: `$(…)` or backticks
 
 At the prompt you can answer:
 
@@ -365,12 +385,12 @@ Approvals are stored in `<project>/.llmcmd/permissions.json`. Use `/perms` to se
 
 Built-in rules:
 
-- **The model can't leave the project folder.** Paths outside it, including `../` tricks and absolute paths, are rejected.
+- **The file tools can't leave the project folder.** Paths outside it, including `../` tricks, symlinks and absolute paths, are rejected.
+- **Shell commands are not sandboxed.** A command runs with your user's rights and starts in the project folder, but it could `cd` elsewhere or read files outside it. That's why every program needs your approval. Think before approving programs that can reach anywhere, such as `cat`, `cp` or `curl`, and don't use `-y` on projects you don't trust.
 - **Scans skip noise folders:** `.git`, `build`, `dist`, `node_modules`, `__pycache__`, `.venv`, `venv`, `.mypy_cache`, `.pytest_cache`, `.idea`, `.vscode` and `.llmcmd`.
 - **`edit_file` refuses ambiguous edits.** If the text to replace appears more than once, it asks the model for more context instead of guessing.
 - **The workspace root itself can't be deleted.**
 
-> ⚠️ A command's permission is based on its **first program only**. Once you approve `git`, a command like `git status && rm -rf src` runs without asking again. Approve shell programs with that in mind.
 
 ## Big tasks and the context window
 

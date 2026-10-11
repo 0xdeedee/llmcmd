@@ -15,7 +15,7 @@ from . import plan as planfile
 from . import ui
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
-from .tools import Tool, ToolError, Workspace, _obj, build_tools, call_tool, command_program
+from .tools import Tool, ToolError, Workspace, _obj, build_tools, call_tool, command_programs
 
 SYSTEM_PROMPT = """You are llmcmd, a coding and file-system assistant running in the user's terminal.
 You work inside the workspace root: {root}
@@ -236,6 +236,12 @@ class Cancelled(KeyboardInterrupt):
 
 
 DEFAULT_CTX = 16384
+# project instructions, like CLAUDE.md for Claude Code: the first of these in the project root
+INSTRUCTION_FILES = ("LLMCMD.md", "AGENTS.md", "CLAUDE.md")
+MAX_INSTRUCTIONS = 12000          # characters; longer files are cut, with a note to the model
+
+# how hard the model thinks before answering (Ollama's `think`); None = the model's own default
+THINK_LEVELS = ("off", "low", "medium", "high", "max")
 MAX_CRASH_RECOVERIES = 3   # restarts of Ollama in a row (without a good reply between) before giving up
 MIN_CRASH_CTX = 8192       # after a crash the context shrinks to 75%, but never below this
 BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}
@@ -317,6 +323,8 @@ class Agent:
         self.max_steps = max_steps  # 0 = unlimited
         self.context_mode = "compact"
         self.plan_min = DEFAULT_PLAN_MIN
+        self.think: str | None = None   # one of THINK_LEVELS, or None for the model's default
+        self._think_fallback: dict[str, bool | None] = {}   # model -> what it accepts instead
         self.auto_recover = True       # restart Ollama and repeat the request when its runner crashes
         self.allow_start = True        # may start/restart `ollama serve` (off with --no-start)
         self.recover_delay = 2.0       # seconds to wait before restarting, times the attempt number
@@ -348,19 +356,42 @@ class Agent:
         self._request = ""
         self.plan = None
         self._turn_finished = False
-        self.messages: list[dict] = [{
-            "role": "system",
-            "content": SYSTEM_PROMPT.format(
-                root=self.ws.root if not self.ws.is_remote else f"{self.ws.root} (on remote host {self.ws.fs.label})",
-                os=self.ws.fs.os_name(),
-                today=date.today().isoformat(), listing=listing),
-        }]
+        prompt = SYSTEM_PROMPT.format(
+            root=self.ws.root if not self.ws.is_remote else f"{self.ws.root} (on remote host {self.ws.fs.label})",
+            os=self.ws.fs.os_name(),
+            today=date.today().isoformat(), listing=listing)
+        self.instructions_file, text = self._load_instructions()
+        if text:
+            prompt += (f"\nProject instructions from {self.instructions_file}, written by the user. "
+                       f"Follow them; they take precedence over the general rules above:\n"
+                       f"<project_instructions>\n{text}\n</project_instructions>\n")
+        self.messages: list[dict] = [{"role": "system", "content": prompt}]
+
+    def _load_instructions(self) -> tuple[str | None, str]:
+        """The project's instruction file (LLMCMD.md, AGENTS.md or CLAUDE.md in the root), if any."""
+        for name in INSTRUCTION_FILES:
+            try:
+                p = self.ws.root / name
+                if not self.ws.fs.is_file(p):
+                    continue
+                text = self.ws.fs.read_bytes(p).decode("utf-8", "replace").strip()
+            except Exception:
+                continue
+            if not text:
+                continue
+            if len(text) > MAX_INSTRUCTIONS:
+                text = (text[:MAX_INSTRUCTIONS] + f"\n[… cut: {name} is {len(text)} characters; "
+                        f"read the rest with read_file if needed]")
+            self.instructions_lines = text.count("\n") + 1
+            return name, text
+        self.instructions_lines = 0
+        return None, ""
 
     # ------------------------------------------------------------------ permission text
     def _describe(self, tool: Tool, args: dict) -> tuple[str, str]:
         if tool.kind == "exec":
             cmd = str(args.get("command", ""))
-            return f"run_command:{command_program(cmd)}", f"  $ {cmd}  (cwd: {args.get('cwd', '.')})"
+            return "run_command", f"  $ {cmd}  (cwd: {args.get('cwd', '.')})"
         if tool.name == "write_file":
             content = str(args.get("content", ""))
             preview = "\n".join("    " + l for l in content.splitlines()[:8])
@@ -392,7 +423,16 @@ class Agent:
         out = self.sink
         out.tool_call(name, arg_str)
 
-        if tool.kind != "read":
+        if tool.kind == "exec":
+            # every program in the command needs approval, not just the first one
+            _, summary = self._describe(tool, args)
+            for prog, why in command_programs(str(args.get("command", ""))):
+                text = summary + (f"\n  (asked every time: {why})" if why else "")
+                ok, note = self.perms.check(f"run_command:{prog}", text, remember=not why)
+                if not ok:
+                    out.tool_fail("denied")
+                    return note
+        elif tool.kind != "read":
             key, summary = self._describe(tool, args)
             ok, note = self.perms.check(key, summary)
             if not ok:
@@ -809,6 +849,32 @@ class Agent:
         self._save_plan()
         return f"Progress of '{cur['title']}': {pct}%."
 
+    def think_value(self) -> bool | str | None:
+        """What to send as Ollama's `think` for the current model."""
+        if self.think is None:
+            return None
+        if self.model in self._think_fallback:
+            return self._think_fallback[self.model]
+        return False if self.think == "off" else self.think
+
+    def _think_rejected(self, err: Exception) -> bool:
+        """The server refused the think setting: fall back to plain on/off, then to none.
+        Returns True when the request should simply be sent again."""
+        msg = str(err).lower()
+        if "think" not in msg or not any(s in msg for s in ("not support", "invalid", "unsupported")):
+            return False
+        current = self.think_value()
+        if isinstance(current, str):
+            self._think_fallback[self.model] = True
+            self.sink.notice(f"[{self.model} doesn't take the thinking level '{current}'; "
+                             f"using thinking on/off instead]", "warn")
+            return True
+        if current is not None:
+            self._think_fallback[self.model] = None
+            self.sink.notice(f"[{self.model} can't think before answering; asking without it]", "warn")
+            return True
+        return False
+
     def _recover(self, err: Exception, attempt: int) -> None:
         """Ollama (or its model runner) crashed: restart it, load the model again, and let the
         caller repeat the request that failed."""
@@ -973,12 +1039,18 @@ class Agent:
             try:
                 if self.text_tools:
                     reply = self.client.chat(self.model, self._text_mode_messages(), tools=None,
-                                             options=self.options, on_token=on_token)
+                                             options=self.options, on_token=on_token,
+                                             think=self.think_value())
                 else:
                     reply = self.client.chat(self.model, [_wire(m) for m in self.messages],
                                              tools=[t.schema() for t in self.tools.values()],
-                                             options=self.options, on_token=on_token)
+                                             options=self.options, on_token=on_token,
+                                             think=self.think_value())
             except OllamaError as e:
+                if self._think_rejected(e):
+                    if st["mode"] == "print":
+                        out.reply_end()
+                    continue                  # asked again with a think setting the model accepts
                 if self.auto_recover and ollama_server.is_crash(e) and not self.cancel.is_set():
                     if st["mode"] == "print":
                         out.reply_end()

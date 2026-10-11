@@ -281,7 +281,7 @@ class Workspace:
 
 
 def command_program(command: str) -> str:
-    """The program name of a shell command, used as its permission key."""
+    """The program name of a shell command's first part (see command_programs for all of them)."""
     try:
         parts = shlex.split(command)
     except ValueError:
@@ -292,6 +292,85 @@ def command_program(command: str) -> str:
             continue
         return os.path.basename(part)
     return command.strip()
+
+
+# Programs that run code given on their own command line, or with other privileges: approving
+# them once would approve anything, so they're asked about every time.
+_SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh"}
+_INLINE = {"python": ("-c",), "python3": ("-c",), "python2": ("-c",), "node": ("-e", "--eval", "-p"),
+           "perl": ("-e", "-E"), "ruby": ("-e",), "php": ("-r",), "osascript": ("-e",)}
+_ALWAYS_ASK = {"sudo", "su", "doas", "eval", "pkexec"}
+_WRAPPERS = {"env", "time", "nohup", "nice", "command", "builtin", "exec", "xargs", "timeout", "stdbuf"}
+
+
+def command_programs(command: str) -> list[tuple[str, str]]:
+    """Every program a shell command runs, in order, as (permission name, reason to always ask).
+
+    The command is split at ;, &&, ||, | and &, so `git status && rm -rf build` yields both
+    git and rm. The reason is "" for ordinary programs (asked once, then remembered) and a
+    short text for ones that are asked about every time: shells and interpreters running
+    inline code (`bash -c`, `python -c` …), sudo-like programs, and command substitution."""
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+
+    def add(name: str, why: str = "") -> None:
+        key = name + (" (inline code)" if why == "inline code" else "")
+        if key not in seen:
+            seen.add(key)
+            out.append((key, why))
+
+    if "$(" in command or "`" in command:
+        add("command substitution", "runs a command hidden inside $(…) or backticks")
+    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    try:
+        tokens = list(lex)
+    except ValueError:                     # unbalanced quotes: fall back to plain words
+        tokens = command.split()
+    segment: list[str] = []
+    piped = False                           # this segment reads the previous one's output
+    for tok in tokens + [";"]:
+        if tok and set(tok) <= set(";&|()"):
+            words = [w for w in segment if w not in ("!", "{", "}")]
+            segment = []
+            from_pipe, piped = piped, tok == "|"
+            # skip VAR=value assignments and wrappers like env/time/nohup/xargs (and their flags)
+            i = 0
+            while i < len(words):
+                w = words[i]
+                if "=" in w and not w.startswith(("=", "/", ".", "-")) and w.split("=")[0].isidentifier():
+                    i += 1
+                elif os.path.basename(w) in _WRAPPERS:
+                    i += 1
+                    while i < len(words) and words[i].startswith("-"):
+                        i += 1
+                    if os.path.basename(words[i - 1]) == "timeout" and i < len(words):
+                        i += 1                    # timeout's duration
+                else:
+                    break
+            if i >= len(words):
+                continue
+            prog = os.path.basename(words[i])
+            rest = words[i + 1:]
+            if prog in _ALWAYS_ASK:
+                add(prog, f"{prog} can run anything")
+                # what it runs counts too (sudo rm …)
+                inner = [w for w in rest if not w.startswith("-")]
+                if inner and prog != "eval":
+                    add(os.path.basename(inner[0]))
+            elif prog in _SHELLS and any(r == "-c" or (r.startswith("-") and not r.startswith("--") and "c" in r)
+                                         for r in rest):
+                add(prog, "inline code")
+            elif prog in _INLINE and any(r in _INLINE[prog] for r in rest):
+                add(prog, "inline code")
+            elif from_pipe and (prog in _SHELLS or prog in _INLINE) \
+                    and not any(not r.startswith("-") for r in rest):
+                add(prog, "inline code")           # `curl … | sh`: runs whatever comes down the pipe
+            else:
+                add(prog)
+        else:
+            segment.append(tok)
+    return out or [(command.strip(), "")]
 
 
 def build_tools(ws: Workspace) -> dict[str, Tool]:
