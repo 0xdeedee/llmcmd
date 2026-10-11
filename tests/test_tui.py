@@ -205,8 +205,8 @@ async def test_verbose_shows_statistics_box_top_right(fake_ollama, workspace):
         await pilot.pause(0.1)
         text = str(box.render())
         assert "42.0 tok/s" in text and "read 500/s" in text           # 420/10s, 3000/6s
-        assert "in 6.0k · out 840" in text and "rounds  2 · tools 1" in text
-        assert "/ 16.4k" in text and "first token" in text
+        assert "in 5.9K · out 840" in text and "rounds  2 · tools 1" in text   # 6000 / 1024
+        assert "/ 16K" in text and "first token" in text                        # 16384 / 1024
         assert len(text.splitlines()) == 5
         frame, log = app.query_one("#frame"), app.query_one("#log")
         # top-right corner, floating over the chat without taking space from it

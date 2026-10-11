@@ -49,7 +49,10 @@ class Sink:
 def _k(n: float | int | None) -> str:
     if n is None:
         return "–"
-    return f"{n / 1000:.1f}k" if n >= 1000 else f"{n:.0f}"
+    if n < 1024:
+        return f"{n:.0f}"
+    # binary thousands (2^10), as model context sizes are given: 131072 tokens = 128K
+    return f"{n / 1024:.1f}".rstrip("0").rstrip(".") + "K"
 
 
 def stats_lines(stats: dict) -> list[str]:

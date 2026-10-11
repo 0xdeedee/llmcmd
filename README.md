@@ -221,12 +221,14 @@ If llmcmd is closed, interrupted or crashes before the plan is finished, the nex
 ```
 ╭──────────────────────── qwen3:32b ─╮
 │ speed   38.6 tok/s  (read 512/s)   │   generation speed (prompt reading speed)
-│ context ~3.7k / 32.8k  11%         │   how full the context window is (estimate)
-│ tokens  in 13.8k · out 960         │   prompt tokens processed / generated, this session
+│ context ~3.6K / 32K  11%           │   how full the context window is (estimate)
+│ tokens  in 13.5K · out 960         │   prompt tokens processed / generated, this session
 │ rounds  4 · tools 4                │   model replies and tool calls, this session
 │ last    6.2s · first token 0.8s    │   last reply's total time and time to first token
 ╰────────────────────────────────────╯
 ```
+
+Token counts use binary thousands, as context sizes are usually given: `K` is 1024 tokens, so a 131072-token context shows as `128K`.
 
 The context line helps you choose `--ctx`: when it often approaches 100%, llmcmd has to shrink older parts of the conversation, and a larger context gives better results. `/verbose` hides the box, and llmcmd remembers that for the next start.
 
