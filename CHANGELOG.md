@@ -6,6 +6,12 @@ All notable changes to llmcmd are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (vLLM)
+- **vLLM backend** (`--backend vllm`, `LLMCMD_BACKEND`, or `type = "vllm"` for a `[servers.…]` entry): llmcmd talks to vLLM's OpenAI-compatible API (`/v1/models`, streaming `/v1/chat/completions` with native tool calling). It also works with SGLang, llama-server, LM Studio and other OpenAI-compatible servers. API keys come from `--api-key`, `VLLM_API_KEY`, or `api_key` / `api_key_env` in the hosts file.
+- **llmcmd starts vLLM itself** when nothing answers locally: `vllm serve <model>` with `--max-model-len` from `--ctx`, the tool-call and reasoning parsers that fit the model, and anything from `--vllm-args`. It waits up to 30 minutes, showing progress from `~/.llmcmd/vllm.log`, and shows the log's last lines if the start fails. The server keeps running after llmcmd exits, and the next llmcmd takes it over. `--stop-server` ends it. `LLMCMD_VLLM` points at a vLLM in its own venv.
+- On vLLM, the context comes from the server's `max_model_len`, and `--ctx` / `/ctx` can't go above it, unless llmcmd runs the server: then a larger `/ctx`, or picking another model, restarts it. `/think` is sent as `enable_thinking` (and `reasoning_effort` for levels). Crash recovery restarts a vLLM that llmcmd runs.
+- When a server says the conversation is longer than its context, llmcmd aims 10% lower, shrinks the conversation and asks again (up to 4 times), on any backend.
+
 ### Changed (copying)
 - **Marking text no longer copies it automatically.** Releasing the mouse only shows "Marked N lines. Ctrl-C copies."; Ctrl-C (or `/copy`) puts it on the clipboard. Copy-on-select was confusing over SSH, where it filled the clipboard of the machine you sit at.
 

@@ -7,6 +7,7 @@ import atexit
 import time
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -112,7 +113,7 @@ def choose_model(client: OllamaClient, current: str | None = None) -> str | None
     """
     models = client.model_details()
     if not models:
-        print(ui.red("Ollama has no models. Pull one first, e.g. `ollama pull qwen3`."))
+        print(ui.red(client.no_models_hint))
         return None
     names = [m["name"] for m in models]
     last = current or _load_config().get("last_model")
@@ -120,7 +121,7 @@ def choose_model(client: OllamaClient, current: str | None = None) -> str | None
     default_idx = names.index(default) + 1 if default else 1
     w = max(len(n) for n in names)
 
-    print(ui.bold(f"\nModels in Ollama ({client.host}):"))
+    print(ui.bold(f"\nModels in {client.label} ({client.host}):"))
     for i, m in enumerate(models, 1):
         mark = ui.green("*") if i == default_idx else " "
         info = ui.dim(f"{m['params']:>8}  {m['quant']:<8} {_fmt_size(m['size']):>9}")
@@ -152,7 +153,7 @@ def pick_model(client: OllamaClient, requested: str | None, interactive: bool) -
     except OllamaError as e:
         sys.exit(ui.red(str(e)))
     if not available:
-        sys.exit(ui.red("Ollama has no models. Pull one first, e.g. `ollama pull qwen3`."))
+        sys.exit(ui.red(client.no_models_hint))
     if requested:
         m = _match(requested, available)
         if not m:
@@ -370,7 +371,7 @@ def _print_hosts(hosts) -> None:
     print(ui.bold("\nOllama servers  (llmcmd --server NAME)"))
     for s in hosts.servers.values():
         login = f"login as {s.username}" if s.username else "no login"
-        print(f"  {ui.cyan(s.name):<24} {s.url}  {login}" + (f"  model={s.model}" if s.model else ""))
+        print(f"  {ui.cyan(s.name):<24} {s.type:<7} {s.url}  {login}" + (f"  model={s.model}" if s.model else ""))
     if not hosts.servers:
         print(ui.dim("  none"))
     if hosts.defaults:
@@ -397,16 +398,29 @@ guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md
 home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""")
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
     p.add_argument("-m", "--model", default=os.environ.get("LLMCMD_MODEL"),
-                   help="Ollama model; skips the startup model picker (env LLMCMD_MODEL)")
+                   help="model; skips the startup model picker (env LLMCMD_MODEL). With --backend vllm "
+                        "and no server running: the model vLLM is started with, e.g. Qwen/Qwen3-32B")
     p.add_argument("--host", default=None,
-                   help="Ollama URL (env OLLAMA_HOST, default http://localhost:11434)")
+                   help="server URL (default: env OLLAMA_HOST or http://localhost:11434 for Ollama; "
+                        "env VLLM_HOST or http://localhost:8000 for vLLM)")
+    p.add_argument("--backend", choices=("ollama", "vllm"), default=None,
+                   help="what runs the model: Ollama (default), or vLLM / any OpenAI-compatible server "
+                        "(SGLang, llama-server, LM Studio …) (env LLMCMD_BACKEND)")
+    p.add_argument("--api-key", default=None,
+                   help="API key for a vLLM server started with --api-key (env VLLM_API_KEY)")
+    p.add_argument("--vllm-args", default=None, metavar="ARGS",
+                   help="extra arguments when llmcmd starts `vllm serve`, e.g. \"--tensor-parallel-size 2 "
+                        "--gpu-memory-utilization 0.85\" (env LLMCMD_VLLM_ARGS). A --tool-call-parser "
+                        "here replaces the one llmcmd picks for the model")
+    p.add_argument("--stop-server", action="store_true",
+                   help="stop the vLLM server that llmcmd started (it keeps running between sessions), then exit")
     p.add_argument("-r", "--root", default=None,
                    help="workspace root folder (default: current dir; with --remote: a folder on that host)")
     g = p.add_argument_group("remote hosts (see the hosts file, ~/.llmcmd/hosts.toml)")
     g.add_argument("--remote", metavar="NAME",
                    help="work on the machine [hosts.NAME] over SSH: files and commands run there")
     g.add_argument("--server", metavar="NAME",
-                   help="use the Ollama server [servers.NAME] (ip, port, optional username/password)")
+                   help="use the server [servers.NAME] (Ollama or vLLM: type, ip, port, optional login/api_key)")
     g.add_argument("--config", metavar="FILE", help="hosts file to use instead of ~/.llmcmd/hosts.toml")
     g.add_argument("--init-config", action="store_true",
                    help="create a commented hosts file to fill in, then exit")
@@ -420,8 +434,10 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                         "(llmcmd switches to this by itself when a model needs it)")
     p.add_argument("-y", "--yes", action="store_true", help="auto-approve every action (no prompts)")
     p.add_argument("--ctx", type=int, default=None,
-                   help="context window passed to Ollama as num_ctx (env LLMCMD_CTX). Default: the "
-                        "model's own num_ctx from its Modelfile, else OLLAMA_CONTEXT_LENGTH, else 16384")
+                   help="context window: passed to Ollama as num_ctx (env LLMCMD_CTX). Default: the "
+                        "model's own num_ctx from its Modelfile, else OLLAMA_CONTEXT_LENGTH, else 16384. "
+                        "With vLLM: at most the server's max-model-len (and the --max-model-len "
+                        "llmcmd starts vLLM with)")
     p.add_argument("--max-steps", type=int, default=0, help="max tool rounds per request (default 0 = unlimited)")
     p.add_argument("--timeout", type=int, default=0, help="shell command timeout in seconds (default 0 = none; Esc stops it)")
     p.add_argument("-v", "--verbose", action="store_true",
@@ -443,7 +459,7 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                         "'step' deletes each plan step's tool calls and outputs as soon as the step is done "
                         "(env LLMCMD_CONTEXT_MODE; /context switches and remembers it)")
     p.add_argument("--no-start", action="store_true",
-                   help="don't start Ollama automatically when it isn't running")
+                   help="don't start Ollama / vLLM automatically when it isn't running")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")
     args = p.parse_args(argv)
 
@@ -471,20 +487,50 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     except hostcfg.ConfigError as e:
         sys.exit(ui.red(str(e)))
 
+    if args.stop_server:
+        from .vllm_server import stop_saved
+        sys.exit(0 if stop_saved() else 1)
+
     # ---- where the model runs
+    if args.backend and server_cfg and not args.server and server_cfg.type != args.backend:
+        server_cfg = None                  # a [defaults] server of the other kind doesn't apply
+    backend = args.backend or os.environ.get("LLMCMD_BACKEND", "").strip().lower() or None
+    if backend not in (None, "ollama", "vllm"):
+        sys.exit(ui.red(f"Unknown backend {backend!r} (LLMCMD_BACKEND). Use: ollama, vllm"))
+    api_key = args.api_key or os.environ.get("VLLM_API_KEY") or None
     if server_cfg and not args.host:
         if server_cfg.warning:
             print(ui.warn("Note: " + server_cfg.warning))
-        client = OllamaClient(server_cfg.url, auth=server_cfg.auth)
+        backend = backend or server_cfg.type
+        url, auth = server_cfg.url, server_cfg.auth
+        api_key = args.api_key or server_cfg.api_key or api_key
         args.model = args.model or server_cfg.model
         args.ctx = args.ctx or server_cfg.ctx
     else:
-        client = OllamaClient(args.host or os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
+        backend = backend or "ollama"
+        url, auth = args.host, None
+    if backend == "vllm":
+        from .openai_client import OpenAIClient
+        client = OpenAIClient(url or os.environ.get("VLLM_HOST", "http://localhost:8000"), auth=auth,
+                              api_key=api_key)
+    else:
+        client = OllamaClient(url or os.environ.get("OLLAMA_HOST", "http://localhost:11434"), auth=auth)
     args.ctx = args.ctx or (int(os.environ["LLMCMD_CTX"]) if os.environ.get("LLMCMD_CTX", "").isdigit() else None)
     args.ctx = args.ctx or _load_config().get("ctx") or None      # remembered with /ctx
 
-    # ---- start the local Ollama server if nothing is listening yet
-    if not args.no_start:
+    # ---- start the local server if nothing is listening yet
+    if backend == "vllm":
+        from .vllm_server import VllmServer
+        vargs = args.vllm_args if args.vllm_args is not None else os.environ.get("LLMCMD_VLLM_ARGS", "")
+        server = VllmServer(client, extra_args=shlex.split(vargs or ""), api_key=api_key,
+                            say=lambda s: print(ui.dim(s)))
+        try:
+            server.ensure(args.model, args.ctx, allow_start=not args.no_start)
+        except OllamaError as e:
+            sys.exit(ui.red(str(e)))
+        except KeyboardInterrupt:
+            sys.exit(ui.warn("\nStopped starting vLLM."))
+    elif not args.no_start:
         from .ollama_server import ensure_running
         try:
             ensure_running(client, say=lambda s: print(ui.dim(s)))

@@ -418,6 +418,8 @@ class LlmcmdApp(App):
         self._spin_i = 0
         self._spin_t0 = 0.0
         agent.sink = TuiSink(self)
+        if getattr(client, "server", None) is not None:
+            client.server.say = agent.sink.notice    # vLLM restarts report into the chat, not stdout
         agent.perms.asker = self._ask_permission
 
     # ------------------------------------------------------------------ layout
@@ -757,10 +759,11 @@ class LlmcmdApp(App):
         except OllamaError as e:
             self.add_line(Text(str(e), style="red"), "notice")
             if startup:
-                self.add_line(Text("Start Ollama, then press Ctrl-D and run llmcmd again.", style="yellow"), "notice")
+                self.add_line(Text(f"Start {self.client.label}, then press Ctrl-D and run llmcmd again.",
+                                   style="yellow"), "notice")
             return
         if not models:
-            self.add_line(Text("Ollama has no models. Pull one first, e.g. `ollama pull qwen3`.", style="red"), "notice")
+            self.add_line(Text(self.client.no_models_hint, style="red"), "notice")
             return
         default = self.agent.model or self.load_config().get("last_model")
         choice = await self.push_screen_wait(ModelScreen(models, default, self.client.host))

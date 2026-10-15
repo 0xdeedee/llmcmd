@@ -285,6 +285,18 @@ The first time you connect to a machine, llmcmd shows its key fingerprint and as
 
 More detail, including host keys, `--config` and defaults, is in the README under [Remote hosts](../README.md#remote-hosts).
 
+**Using vLLM instead of Ollama**
+
+On a machine with a big NVIDIA GPU, [vLLM](https://docs.vllm.ai) is usually faster than Ollama. Install it (best in its own venv), then:
+
+```bash
+llmcmd --backend vllm -m Qwen/Qwen3-32B --ctx 128k     # starts `vllm serve` if none is running
+llmcmd --backend vllm --host http://gpu-box:8000       # or use one that is already running
+llmcmd --stop-server                                   # vLLM keeps running between sessions; this ends it
+```
+
+If `vllm` isn't on your PATH, point llmcmd at it: `export LLMCMD_VLLM=/opt/vllm/.venv/bin/vllm`. A vLLM server in the hosts file gets `type = "vllm"`. See [Using vLLM](../README.md#using-vllm) for the details.
+
 ## 11. Cheat sheet
 
 **Keys**

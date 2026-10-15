@@ -59,6 +59,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Permissions and safety](#permissions-and-safety)
 - [Big tasks and the context window](#big-tasks-and-the-context-window)
 - [Choosing a model](#choosing-a-model)
+- [Using vLLM](#using-vllm)
 - [Remote hosts](#remote-hosts)
 - [Running several instances](#running-several-instances)
 - [Files llmcmd creates](#files-llmcmd-creates)
@@ -267,10 +268,14 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `prompt …` | | — | First message to send. The chat continues afterwards. |
 | `-m`, `--model NAME` | `LLMCMD_MODEL` | ask at startup | Ollama model to use. Setting it skips the model list. |
 | `-r`, `--root DIR` | | current folder | Project folder the model works in |
-| `--host URL` | `OLLAMA_HOST` | `http://localhost:11434` | Where Ollama is running |
+| `--host URL` | `OLLAMA_HOST` / `VLLM_HOST` | `http://localhost:11434` (vLLM: `:8000`) | Where the server is running |
+| `--backend NAME` | `LLMCMD_BACKEND` | `ollama` | `ollama`, or `vllm` for vLLM and other OpenAI-compatible servers. See [Using vLLM](#using-vllm). |
+| `--api-key KEY` | `VLLM_API_KEY` | none | API key of a vLLM server started with `--api-key` |
+| `--vllm-args ARGS` | `LLMCMD_VLLM_ARGS` | none | Extra arguments when llmcmd starts `vllm serve`, e.g. `"--tensor-parallel-size 2"` |
+| `--stop-server` | | | Stop the vLLM server llmcmd started, then exit |
 | `-1`, `--once` | | off | Answer the prompt and exit |
 | `--remote NAME` | | none | Work on the machine `[hosts.NAME]` from the hosts file, over SSH |
-| `--server NAME` | | none | Use the Ollama server `[servers.NAME]` from the hosts file |
+| `--server NAME` | | none | Use the server `[servers.NAME]` (Ollama or vLLM) from the hosts file |
 | `--config FILE` | | `~/.llmcmd/hosts.toml` | Hosts file to read |
 | `--init-config` | | | Create a commented hosts file to fill in, then exit |
 | `--list-hosts` | | | List the entries of the hosts file, then exit |
@@ -283,7 +288,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
 | `--no-verbose` | | | Turn verbose mode off for this run |
-| `--no-start` | | off | Don't start `ollama serve` when no local Ollama is running (or restart it after a crash) |
+| `--no-start` | | off | Don't start `ollama serve` / `vllm serve` when nothing answers locally (or restart it after a crash) |
 | `--no-recover` | | off | When Ollama's model runner crashes mid-task, stop instead of restarting Ollama and repeating the request |
 | `--plan-min CHARS` | `LLMCMD_PLAN_MIN` | `200` | Requests at least this long (or with 3+ lines) start with a plan saved to `.llmcmd/plan.md`. `0` turns it off. |
 | `--think LEVEL` | `LLMCMD_THINK` | model's default | How hard the model thinks before answering: `off`, `low`, `medium`, `high` or `max`, sent to Ollama as `think`. Models that don't take levels fall back to on/off, and models that can't think at all to none. |
@@ -435,6 +440,54 @@ Use a model that supports **tool calling** in Ollama. Good choices:
 
 Small models (under ~7B) often struggle with multi-step tool use.
 
+## Using vLLM
+
+[vLLM](https://docs.vllm.ai) is a server for running models fast on NVIDIA (and AMD) GPUs. llmcmd talks to it through its OpenAI-compatible API, so the same `--backend vllm` also works with SGLang, llama.cpp's `llama-server`, LM Studio and other OpenAI-compatible servers.
+
+**Connect to a running server:**
+
+```bash
+llmcmd --backend vllm --host http://gpu-box:8000            # the model list comes from the server
+llmcmd --backend vllm --host http://gpu-box:8000 --api-key "$KEY"
+```
+
+The server needs tool calling switched on (`--enable-auto-tool-choice --tool-call-parser …`). Without it, llmcmd switches the model to text tool mode by itself and carries on.
+
+**Let llmcmd run it.** When nothing answers on a local address, llmcmd starts `vllm serve` for the model you name, and waits until it's ready (a first start can take many minutes while it downloads the model and prepares the GPU):
+
+```bash
+llmcmd --backend vllm -m Qwen/Qwen3-32B --ctx 128k
+llmcmd --backend vllm -m openai/gpt-oss-120b --vllm-args "--tensor-parallel-size 2"
+```
+
+- It picks the tool-call parser (and reasoning parser) that fits the model: Qwen, Qwen3-Coder, gpt-oss, Llama 3/4, Mistral/Devstral, DeepSeek, GLM, Kimi, Granite. A `--tool-call-parser` in `--vllm-args` replaces the guess; any other vLLM option goes there too.
+- `--ctx` becomes `--max-model-len`. Without it, vLLM uses the model's full context, which needs more GPU memory.
+- vLLM is found as `vllm` on the PATH, or through `LLMCMD_VLLM` (for example `LLMCMD_VLLM=/opt/vllm/.venv/bin/vllm`, when vLLM lives in its own venv).
+- Its output goes to `~/.llmcmd/vllm.log`.
+- The server **keeps running when llmcmd exits**, so the next start is instant. The next llmcmd takes it over, so it can still restart it. `llmcmd --stop-server` ends it and frees the GPU.
+
+**What's different from Ollama:**
+
+| | Ollama | vLLM |
+|---|---|---|
+| Context size | chosen per request (`num_ctx`) | fixed when the server starts (`--max-model-len`); llmcmd stays within it. If llmcmd runs the server, `/ctx` with a larger size restarts it |
+| Models | everything you pulled | what the server was started with. If llmcmd runs it, picking another model restarts it |
+| `/think` | Ollama's `think` | `enable_thinking` for Qwen3, DeepSeek, GLM …; `reasoning_effort` for gpt-oss |
+| After a crash | restart Ollama, reload the model, repeat | restart vLLM if llmcmd runs it, then repeat |
+
+If the server says a conversation is longer than its context (llmcmd only estimates token counts), llmcmd aims 10% lower, shrinks the conversation and asks again.
+
+A vLLM server in the hosts file:
+
+```toml
+[servers.gpu]
+type    = "vllm"
+ip      = "192.168.1.70"
+port    = 8000
+api_key_env = "VLLM_API_KEY"
+model   = "Qwen/Qwen3-32B"
+```
+
 ## Remote hosts
 
 llmcmd doesn't have to do everything on one machine. Two things can each be local or remote, in any combination:
@@ -543,6 +596,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 |---|---|
 | `~/.llmcmd/config.json` | Last model you picked, verbose on/off, plan box on/off, context mode, and which models need text tool mode |
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
+| `~/.llmcmd/vllm.log`, `vllm.json` | Output of the `vllm serve` that llmcmd started, and what it was started with (so the next llmcmd can take it over) |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
 | `<project>/.llmcmd/plan.md`, `plan.json` | The plan of the latest larger request and its progress, for `/resume` (remote workspaces: in `~/.llmcmd/remotes/<host>/`) |
@@ -634,6 +688,9 @@ llmcmd/
     ├── tui.py              full-screen framed UI (Textual): chat, input, spinner, dialogs
     ├── agent.py            the loop: send chat → run tool calls → repeat; context management
     ├── ollama_client.py    streaming client for Ollama's /api/chat, with instant abort
+    ├── ollama_server.py    starts and restarts a local `ollama serve`
+    ├── openai_client.py    the same for vLLM and other OpenAI-compatible servers (/v1/chat/completions)
+    ├── vllm_server.py      starts, restarts and stops a local `vllm serve`
     ├── tools.py            file and shell tools, confined to the project folder
     ├── fs.py               filesystem backends: the tools' view of "the disk" (local)
     ├── remote.py           the SSH backend: SFTP files, remote commands, host keys, reconnect

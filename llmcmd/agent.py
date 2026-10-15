@@ -10,7 +10,7 @@ import threading
 import time
 from datetime import date
 
-from . import ollama_server
+from . import ollama_server, vllm_server
 from . import plan as planfile
 from . import ui
 from .ollama_client import OllamaClient, OllamaError
@@ -143,7 +143,12 @@ Available tools (arguments marked * are required):
 _TOOL_FORMAT_ERRORS = (
     "does not support tools", "peg-native", "expected peg", "does not match the expected",
     "failed to parse tool", "error parsing tool", "tool call parse", "invalid tool call",
+    "enable-auto-tool-choice", "tool choice requires", "tool-call-parser",   # vLLM without tool calling
 )
+
+# the prompt didn't fit the server's fixed context (vLLM, OpenAI-compatible servers)
+_TOO_LONG = ("maximum context length", "maximum model length", "is longer than the maximum",
+             "exceeds the maximum", "context length exceeded", "too many tokens")
 
 
 def is_tool_format_error(err: Exception) -> bool:
@@ -159,7 +164,7 @@ def resolve_ctx(client: OllamaClient, model: str) -> tuple[int, str]:
     except Exception:
         n = None
     if n:
-        return n, "the model's num_ctx"
+        return n, ("the server's max-model-len" if client.backend != "ollama" else "the model's num_ctx")
     env = os.environ.get("OLLAMA_CONTEXT_LENGTH", "").strip()
     if env.isdigit() and int(env) > 0:
         return int(env), "OLLAMA_CONTEXT_LENGTH"
@@ -286,6 +291,14 @@ class Agent:
             self.num_ctx, self.ctx_source = self.fixed_ctx, "--ctx"
         elif name:
             self.num_ctx, self.ctx_source = resolve_ctx(self.client, name)
+        if name and self.num_ctx:
+            # a server with a context fixed at startup (vLLM) can't give more than that
+            try:
+                limit = self.client.ctx_limit(name)
+            except Exception:
+                limit = None
+            if limit and self.num_ctx > limit:
+                self.num_ctx, self.ctx_source = limit, f"the server's limit (asked for {self.num_ctx})"
         self.stats["ctx_max"] = self.num_ctx
 
     @property
@@ -893,16 +906,23 @@ class Agent:
             return True
         return False
 
+    @property
+    def server(self):
+        """The module that starts and restarts this client's server."""
+        return vllm_server if self.client.backend == "vllm" else ollama_server
+
     def _recover(self, err: Exception, attempt: int) -> None:
-        """Ollama (or its model runner) crashed: restart it, load the model again, and let the
-        caller repeat the request that failed."""
-        self.sink.notice(f"[Ollama crashed: {ui.short(str(err), 160)}]\n"
-                         f"[restarting Ollama and repeating the last request, attempt {attempt} of "
+        """The server (or Ollama's model runner) crashed: restart it, load the model again, and
+        let the caller repeat the request that failed."""
+        label = self.client.label
+        self.sink.notice(f"[{label} crashed: {ui.short(str(err), 160)}]\n"
+                         f"[restarting {label} and repeating the last request, attempt {attempt} of "
                          f"{MAX_CRASH_RECOVERIES}]", "warn")
         time.sleep(min(self.recover_delay * attempt, 3 * self.recover_delay))   # let a dying process go
         # Crashes mid-task are nearly always memory: the model plus its context didn't fit. A smaller
         # context needs less; the conversation is shrunk to fit it before the request is repeated.
-        if self.num_ctx and self.num_ctx > MIN_CRASH_CTX:
+        # (a vLLM server reserves its memory at startup, so there a smaller context changes nothing)
+        if self.client.backend == "ollama" and self.num_ctx and self.num_ctx > MIN_CRASH_CTX:
             old = self.num_ctx
             self.num_ctx = max(MIN_CRASH_CTX, int(old * 0.75) // 1024 * 1024)
             if self.fixed_ctx:
@@ -912,10 +932,25 @@ class Agent:
             self.sink.notice(f"[context reduced from {old} to {self.num_ctx} tokens for this session, "
                              f"so the model needs less memory]", "warn")
         try:
-            ollama_server.restart(self.client, self.model, self.num_ctx,
+            self.server.restart(self.client, self.model, self.num_ctx,
                                   say=lambda s: self.sink.notice(s, "dim"), allow_start=self.allow_start)
         except OllamaError as e:
             self.sink.notice(f"Restart failed: {e}", "warn")   # the repeat will fail again and count
+
+    def _too_long(self, err: Exception, tries: int) -> bool:
+        """The server said the conversation is longer than its context. llmcmd's token count is an
+        estimate (characters / 3.2), so it can come out low: aim 10% lower and let the caller
+        shrink the conversation and ask again (a few times at most)."""
+        msg = str(err).lower()
+        if tries >= 4 or not self.num_ctx or not any(s in msg for s in _TOO_LONG):
+            return False
+        old = self.num_ctx
+        self.num_ctx = max(2048, int(old * 0.9))
+        self.stats["ctx_max"] = self.num_ctx
+        self.ctx_source = "reduced: the server counted more tokens than llmcmd's estimate"
+        self.sink.notice(f"[the conversation didn't fit the server's context; aiming for "
+                         f"{self.num_ctx} instead of {old} tokens and asking again]", "warn")
+        return True
 
     # ------------------------------------------------------------------ plan on disk
     def _start_plan(self) -> None:
@@ -1024,6 +1059,7 @@ class Agent:
         final = ""
         nudged = False
         crashes = 0
+        overflows = 0
         steps = itertools.count() if not self.max_steps else range(self.max_steps)
         for _ in steps:
             if self.context_mode == "step":
@@ -1069,13 +1105,18 @@ class Agent:
                     if st["mode"] == "print":
                         out.reply_end()
                     continue                  # asked again with a think setting the model accepts
-                if self.auto_recover and ollama_server.is_crash(e) and not self.cancel.is_set():
+                if self._too_long(e, overflows):
+                    if st["mode"] == "print":
+                        out.reply_end()
+                    overflows += 1
+                    continue                  # shrunk below the server's limit; ask again
+                if self.auto_recover and self.server.is_crash(e) and not self.cancel.is_set():
                     if st["mode"] == "print":
                         out.reply_end()
                     crashes += 1
                     if crashes > MAX_CRASH_RECOVERIES:
                         raise OllamaError(
-                            f"{e}\nOllama crashed {MAX_CRASH_RECOVERIES + 1} times in a row, so llmcmd stopped. "
+                            f"{e}\n{self.client.label} crashed {MAX_CRASH_RECOVERIES + 1} times in a row, so llmcmd stopped. "
                             f"With a context of {self.num_ctx} tokens the model may be running out of memory: "
                             f"try a smaller --ctx, then /resume to continue the plan.") from None
                     self._recover(e, crashes)

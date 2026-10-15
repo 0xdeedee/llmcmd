@@ -44,6 +44,15 @@ password = "change-me"
 # model = "qwen3:32b"                # model to use on this server (skips the model list)
 # ctx   = 32768                      # context size to request on this server
 
+# A vLLM server (or another OpenAI-compatible one: SGLang, llama-server, LM Studio …)
+# [servers.gpu]
+# type    = "vllm"                   # "ollama" (default) or "vllm"
+# ip      = "192.168.1.70"
+# port    = 8000                     # vLLM's default port (default 8000 for type "vllm")
+# api_key = "token-abc123"           # what `vllm serve --api-key` was given, if anything
+# api_key_env = "VLLM_API_KEY"       # or read the key from an environment variable
+# model   = "Qwen/Qwen3-32B"
+
 
 # ---------------------------------------------------------------------------
 # Optional defaults, used when --remote / --server are not given

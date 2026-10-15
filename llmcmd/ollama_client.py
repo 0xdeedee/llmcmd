@@ -24,7 +24,29 @@ class Aborted(KeyboardInterrupt):
     """The request was cut off by abort() (user pressed Esc)."""
 
 
+def error_text(body: str) -> str:
+    """The message inside an error reply: Ollama's {"error": "..."}, OpenAI's/vLLM's
+    {"error": {"message": "..."}} or {"object": "error", "message": "..."}; else the body itself."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    if not isinstance(data, dict):
+        return body
+    err = data.get("error")
+    if isinstance(err, dict):
+        return str(err.get("message") or err)
+    if err:
+        return str(err)
+    return str(data.get("message") or data.get("detail") or body)
+
+
 class OllamaClient:
+    backend = "ollama"
+    label = "Ollama"
+    start_hint = "Is `ollama serve` running?"
+    no_models_hint = "Ollama has no models. Pull one first, e.g. `ollama pull qwen3`."
+
     def __init__(self, host: str, timeout: float | None = None,
                  auth: tuple[str, str] | None = None) -> None:
         """`auth` = (username, password) for servers behind a reverse proxy that asks for
@@ -49,7 +71,7 @@ class OllamaClient:
                 else "it asks for a username and password"
             return (f"The server at {self.host} refused the login (HTTP {status}): {had}. "
                     f"Check the [servers.…] entry in your hosts file.")
-        return f"Ollama returned HTTP {status}: {body}"
+        return f"{self.label} returned HTTP {status}: {body}"
 
     def abort(self) -> None:
         """Cut the in-flight chat request from another thread (also stops generation in Ollama)."""
@@ -86,17 +108,13 @@ class OllamaClient:
         except OSError as e:
             if self._aborted.is_set():
                 raise Aborted() from None
-            raise OllamaError(f"Cannot reach Ollama at {self.host} ({e}). Is `ollama serve` running?") from None
+            raise OllamaError(f"Cannot reach {self.label} at {self.host} ({e}). {self.start_hint}") from None
         except http.client.HTTPException:
             if self._aborted.is_set():
                 raise Aborted() from None
             raise
         if resp.status >= 400:
-            body = resp.read().decode(errors="replace")
-            try:
-                body = json.loads(body).get("error", body)
-            except Exception:
-                pass
+            body = error_text(resp.read().decode(errors="replace"))
             raise OllamaError(self._http_error(resp.status, body))
         return resp
 
@@ -115,16 +133,10 @@ class OllamaClient:
                 timeout = self.timeout or CONNECT_TIMEOUT
             return urllib.request.urlopen(req, timeout=timeout)
         except urllib.error.HTTPError as e:
-            body = e.read().decode(errors="replace")
-            try:
-                body = json.loads(body).get("error", body)
-            except Exception:
-                pass
+            body = error_text(e.read().decode(errors="replace"))
             raise OllamaError(self._http_error(e.code, body)) from None
         except urllib.error.URLError as e:
-            raise OllamaError(
-                f"Cannot reach Ollama at {self.host} ({e.reason}). Is `ollama serve` running?"
-            ) from None
+            raise OllamaError(f"Cannot reach {self.label} at {self.host} ({e.reason}). {self.start_hint}") from None
 
     # ------------------------------------------------------------------ API
     def model_details(self) -> list[dict]:
@@ -178,6 +190,11 @@ class OllamaClient:
         runner is replaced by a fresh one on the next request."""
         with self._request("/api/generate", {"model": model, "keep_alive": 0, "stream": False}, timeout=60) as r:
             r.read()
+
+    def ctx_limit(self, model: str) -> int | None:
+        """The largest context the server can give this model right now, if it has a fixed one.
+        Ollama has none: it loads the model again with whatever num_ctx is asked for."""
+        return None
 
     def model_ctx(self, model: str) -> int | None:
         """The model's own num_ctx (a `PARAMETER num_ctx` in its Modelfile), if it sets one."""
@@ -253,7 +270,7 @@ class OllamaClient:
         except (OSError, ValueError, http.client.HTTPException) as e:
             if self._aborted.is_set():
                 raise Aborted() from None
-            raise OllamaError(f"Connection to Ollama failed: {e}") from None
+            raise OllamaError(f"Connection to {self.label} failed: {e}") from None
         finally:
             with self._lock:
                 conn, self._conn, self._sock = self._conn, None, None

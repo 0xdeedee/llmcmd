@@ -65,6 +65,15 @@ password = "change-me"
 # model = "qwen3:32b"                # model to use on this server (skips the model list)
 # ctx   = 32768                      # context size to request on this server
 
+# A vLLM server (or another OpenAI-compatible one: SGLang, llama-server, LM Studio …)
+# [servers.gpu]
+# type    = "vllm"                   # "ollama" (default) or "vllm"
+# ip      = "192.168.1.70"
+# port    = 8000                     # vLLM's default port (default 8000 for type "vllm")
+# api_key = "token-abc123"           # what `vllm serve --api-key` was given, if anything
+# api_key_env = "VLLM_API_KEY"       # or read the key from an environment variable
+# model   = "Qwen/Qwen3-32B"
+
 
 # ---------------------------------------------------------------------------
 # Optional defaults, used when --remote / --server are not given
@@ -77,7 +86,8 @@ password = "change-me"
 
 _HOST_KEYS = {"ip", "host", "port", "username", "user", "password", "password_env",
               "key_file", "passphrase", "root", "trust_new_host"}
-_SERVER_KEYS = {"ip", "host", "port", "username", "user", "password", "password_env",
+_SERVER_KEYS = {"type", "api_key", "api_key_env",
+                "ip", "host", "port", "username", "user", "password", "password_env",
                 "https", "model", "ctx"}
 _DEFAULT_KEYS = {"server", "remote"}
 
@@ -111,6 +121,8 @@ class OllamaServer:
     model: str | None = None
     ctx: int | None = None
     warning: str | None = None   # shown when this server is actually used
+    type: str = "ollama"         # "ollama" or "vllm" (any OpenAI-compatible server)
+    api_key: str | None = None
 
     @property
     def url(self) -> str:
@@ -225,9 +237,21 @@ def load(path: Path | str | None = None, must_exist: bool = True) -> HostsConfig
 
     for name, raw in (data.get("servers") or {}).items():
         host, username, password = _common("servers", name, raw, _SERVER_KEYS, path)
+        kind = str(raw.get("type", "ollama")).strip().lower()
+        if kind in ("openai", "sglang", "llama.cpp", "lmstudio"):
+            kind = "vllm"                       # all spoken to the same way
+        if kind not in ("ollama", "vllm"):
+            raise ConfigError(f"[servers.{name}] in {path}: type = \"{kind}\"; use \"ollama\" or \"vllm\".")
+        api_key = raw.get("api_key")
+        if raw.get("api_key_env"):
+            api_key = os.environ.get(raw["api_key_env"])
+            if api_key is None:
+                raise ConfigError(f"[servers.{name}] in {path}: api_key_env = \"{raw['api_key_env']}\", "
+                                  f"but that environment variable is not set.")
         srv = OllamaServer(
-            name=name, host=host, port=raw.get("port", 11434), username=username, password=password,
-            https=bool(raw.get("https", False)), model=raw.get("model"), ctx=raw.get("ctx"))
+            name=name, host=host, port=raw.get("port", 8000 if kind == "vllm" else 11434),
+            username=username, password=password, https=bool(raw.get("https", False)),
+            model=raw.get("model"), ctx=raw.get("ctx"), type=kind, api_key=api_key)
         if password and not username:
             raise ConfigError(f"[servers.{name}] in {path}: 'password' is set but 'username' is missing.")
         if srv.auth and not srv.https and host not in ("localhost", "127.0.0.1", "::1"):
