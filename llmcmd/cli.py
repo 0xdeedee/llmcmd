@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import REPO_URL, __version__, ui
 from . import config as hostcfg
-from .agent import CONTEXT_MODES, THINK_LEVELS, Agent
+from .agent import CONTEXT_MODES, THINK_LEVELS, Agent, parse_ctx
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
 from .tools import Workspace
@@ -30,6 +30,7 @@ HELP = """Commands:
   /resume             continue an unfinished plan from an earlier session
   /clear              start a new conversation (context reset)
   /verbose            toggle showing full tool output and speed
+  /ctx [size]         context size, e.g. /ctx 256k (remembered); /ctx default follows the model
   /think [level]      how hard the model thinks: off, low, medium, high, max (remembered)
   /context [mode]     what to do with old context: compact (default), drop, or step
                       (delete each plan step's messages when it's done)
@@ -247,6 +248,21 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     print("\n".join("  " + l for l in ui.task_lines(agent.tasks)))
                 else:
                     print(ui.dim("No task list yet. The model creates one for requests with several steps."))
+            elif cmd == "/ctx":
+                if arg == "default":
+                    agent.set_ctx(None)
+                    _save_config(ctx=None)
+                    print(ui.dim(f"context: {agent.num_ctx} tokens ({agent.ctx_source}), remembered"))
+                elif arg and parse_ctx(arg):
+                    agent.set_ctx(parse_ctx(arg))
+                    _save_config(ctx=agent.num_ctx)
+                    print(ui.dim(f"context: {agent.num_ctx} tokens ({ui._k(agent.num_ctx)}), remembered; "
+                                 f"Ollama reloads the model with it on the next request"))
+                elif arg:
+                    print(ui.red(f"Not a size: {arg}. Examples: /ctx 256k, /ctx 65536, /ctx default"))
+                else:
+                    print(ui.dim(f"context: {agent.num_ctx} tokens ({ui._k(agent.num_ctx)}, {agent.ctx_source}). "
+                                 f"Set with /ctx 256k, or /ctx default to follow the model"))
             elif cmd == "/think":
                 if arg in THINK_LEVELS or arg == "default":
                     agent.think = None if arg == "default" else arg
@@ -465,6 +481,7 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     else:
         client = OllamaClient(args.host or os.environ.get("OLLAMA_HOST", "http://localhost:11434"))
     args.ctx = args.ctx or (int(os.environ["LLMCMD_CTX"]) if os.environ.get("LLMCMD_CTX", "").isdigit() else None)
+    args.ctx = args.ctx or _load_config().get("ctx") or None      # remembered with /ctx
 
     # ---- start the local Ollama server if nothing is listening yet
     if not args.no_start:

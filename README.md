@@ -278,7 +278,7 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--no-mouse` | | off | Start in select mode, so the terminal keeps the mouse (F2 toggles) |
 | `-y`, `--yes` | | off | Approve every action without asking |
 | `--text-tools` | | auto | Describe the tools in the prompt instead of using the server's native tool calling. llmcmd switches to this by itself when a model needs it. |
-| `--ctx N` | `LLMCMD_CTX` | the model's | Context window size in tokens, sent to Ollama as `num_ctx`. Without it, llmcmd uses the model's own `num_ctx` (a `PARAMETER num_ctx` in its Modelfile), then `OLLAMA_CONTEXT_LENGTH`, then 16384 |
+| `--ctx N` | `LLMCMD_CTX` | the model's | Context window size in tokens, sent to Ollama as `num_ctx`. Without it, llmcmd uses the size set with `/ctx` (remembered), then the model's own `num_ctx` (a `PARAMETER num_ctx` in its Modelfile), then `OLLAMA_CONTEXT_LENGTH`, then 16384 |
 | `--max-steps N` | | `0` (unlimited) | Maximum tool rounds per request |
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
@@ -320,6 +320,7 @@ Type these in the input box:
 | `/planbox` | Hide or show the plan box on the right. The choice is remembered. |
 | `/resume` | Continue an unfinished plan from an earlier session |
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
+| `/ctx`, `/ctx 256k`, `/ctx default` | Show or set the context size (`256k` = 262144 tokens, or a plain number). The model is reloaded with it right away, and the size is remembered for next time. `/ctx default` follows the model's own `num_ctx` again. |
 | `/think`, `/think high`, `/think default` | Show or set how hard the model thinks (`off`, `low`, `medium`, `high`, `max`). Remembered; shown in the statistics box's title. |
 | `/context`, `/context compact`, `/context drop`, `/context step` | Show or switch what happens to old context. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |

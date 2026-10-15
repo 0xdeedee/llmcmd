@@ -25,7 +25,7 @@ from textual.widgets import Button, Input, Markdown, OptionList, Static, TextAre
 from textual.widgets.option_list import Option
 
 from . import REPO_URL, __version__, ui
-from .agent import CONTEXT_MODES, THINK_LEVELS, Agent
+from .agent import CONTEXT_MODES, THINK_LEVELS, Agent, parse_ctx
 from .ollama_client import OllamaClient, OllamaError
 
 HELP = """\
@@ -44,6 +44,7 @@ HELP = """\
 /resume           continue an unfinished plan from an earlier session
 /clear            start a new conversation (context reset)
 /verbose          toggle full tool output and token speed
+/ctx [size]       context size, e.g. /ctx 256k (remembered); /ctx default follows the model
 /think [level]    how hard the model thinks: off, low, medium, high, max (remembered)
 /context [mode]   old context: compact (default), drop, or step (forget each finished plan step)
 /exit             quit (or Ctrl-D)
@@ -617,14 +618,15 @@ class LlmcmdApp(App):
 
     # ------------------------------------------------------------------ model preload
     @work(thread=True, exclusive=True, group="preload")
-    def preload(self) -> None:
+    def preload(self, force: bool = False) -> None:
         """Load the selected model into memory right away (with llmcmd's context size),
-        so the first question doesn't wait for it. You can type meanwhile."""
+        so the first question doesn't wait for it. You can type meanwhile. force: load it again
+        even if it's in memory (after a context size change)."""
         model = self.agent.model
         if not model:
             return
         try:
-            if model in self.client.loaded_models():
+            if not force and model in self.client.loaded_models():
                 return
         except Exception:
             return
@@ -908,6 +910,20 @@ class LlmcmdApp(App):
                 n = text.count("\n") + 1
                 say(f"Copied {'the whole conversation' if arg == 'all' else 'the last reply'} "
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
+        elif cmd == "/ctx":
+            if arg == "default" or (arg and parse_ctx(arg)):
+                a.set_ctx(None if arg == "default" else parse_ctx(arg))
+                self.save_config(ctx=a.fixed_ctx)
+                self.update_stats(dict(a.stats))
+                say(f"context: {a.num_ctx} tokens ({ui._k(a.num_ctx)}, {a.ctx_source}), remembered; "
+                    f"loading {a.model} with it")
+                if not self.busy:
+                    self.preload(force=True)
+            elif arg:
+                say(f"Not a size: {arg}. Examples: /ctx 256k, /ctx 65536, /ctx default", "red")
+            else:
+                say(f"context: {a.num_ctx} tokens ({ui._k(a.num_ctx)}, {a.ctx_source}). "
+                    f"Set with /ctx 256k, or /ctx default to follow the model")
         elif cmd == "/think":
             if arg in THINK_LEVELS or arg == "default":
                 a.think = None if arg == "default" else arg

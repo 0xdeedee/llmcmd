@@ -11,6 +11,7 @@ All notable changes to llmcmd are listed here. The format follows
 - The README no longer claims shell commands are confined to the project folder; only the file tools are.
 
 ### Added
+- **`/ctx` command**: set the context size from inside llmcmd (`/ctx 256k`, `/ctx 65536`, `/ctx default`). The model is reloaded with the new size right away, and the choice is remembered; `--ctx` and `LLMCMD_CTX` still take priority.
 - **Thinking level** (`--think off|low|medium|high|max`, `LLMCMD_THINK`, `/think`, remembered): sent to Ollama as `think`. Models that refuse a level fall back to on/off, then to none. The level shows in the statistics box's title.
 - **Project instructions**: `LLMCMD.md`, `AGENTS.md` or `CLAUDE.md` in the project root goes into the model's instructions (up to 12,000 characters); shown at startup, reloaded by `/clear`.
 - **Ollama starts automatically**: when nothing answers on a local Ollama address, llmcmd runs `ollama serve` in the background, waits until it's ready, and logs its output to `~/.llmcmd/ollama.log`. If it fails, the error shows the log's last lines. It finds `ollama` on PATH or inside the Ollama app on macOS. A remote server is never started. `--no-start` turns this off.

@@ -317,6 +317,7 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `/tools` | What the model can do |
 | `/perms`, `/reset-perms` | Show or forget approvals |
 | `/verbose` | Statistics box (speed, context use, tokens) and full tool output: on by default, toggle is remembered |
+| `/ctx 256k` | Set the context size from inside llmcmd (remembered; `/ctx default` follows the model) |
 | `/think max` | Let the model think as hard as it can (`off`, `low`, `medium`, `high`, `max`, or `default`) |
 | `/context drop` | Delete old messages when the context fills up, instead of compacting them (`/context compact` switches back) |
 | `/context step` | Delete each plan step's tool calls and outputs as soon as the step is done |

@@ -539,3 +539,35 @@ async def test_startup_shows_the_project_instructions_file(fake_ollama, workspac
         chat = "\n".join(str(w.render()) for w in app.query("#log Static"))
         assert "Project instructions: LLMCMD.md (1 lines)" in chat
         await pilot.press("ctrl+d")
+
+
+async def test_ctx_command_changes_and_remembers_the_context_size(fake_ollama, workspace):
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    server.loaded = ["qwen3:32b"]                        # already in memory with the old size
+    app, agent = make_app(server.url, workspace, model="qwen3:32b")
+    agent.verbose = True
+    async with app.run_test(size=(120, 30)) as pilot:
+        await pilot.pause(0.3)
+        await type_text(pilot, "/ctx 256k")
+        await pilot.press("enter")
+        for _ in range(60):
+            await pilot.pause(0.05)
+            if server.load_requests and not app._preloading:
+                break
+        assert agent.num_ctx == 262144 and agent.ctx_source == "/ctx"
+        assert cli._load_config()["ctx"] == 262144
+        assert server.load_requests[-1]["options"] == {"num_ctx": 262144}   # reloaded with the new size
+        assert "/ 256K" in str(app.query_one("#stats").render())
+        await type_text(pilot, "hi")
+        await pilot.press("enter")
+        await wait_idle(pilot, app)
+        assert server.requests[-1]["options"] == {"num_ctx": 262144}
+        await type_text(pilot, "/ctx nonsense")
+        await pilot.press("enter")
+        await pilot.pause(0.1)
+        assert agent.num_ctx == 262144
+        await type_text(pilot, "/ctx default")
+        await pilot.press("enter")
+        await pilot.pause(0.2)
+        assert agent.fixed_ctx is None and agent.num_ctx == 16384 and cli._load_config()["ctx"] is None
+        await pilot.press("ctrl+d")

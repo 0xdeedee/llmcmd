@@ -188,6 +188,16 @@ def _percent(v) -> int | None:
         return None
 
 
+def parse_ctx(text: str) -> int | None:
+    """'262144', '256k', '256K' or '128 k' -> tokens (k = 1024). None if it isn't a size."""
+    t = text.strip().lower().replace(" ", "")
+    try:
+        n = int(float(t[:-1]) * 1024) if t.endswith("k") else int(t)
+    except ValueError:
+        return None
+    return n if n >= 2048 else None
+
+
 def _norm_title(s: str) -> str:
     return " ".join(re.sub(r"[^\w\s]", " ", s.lower()).split())
 
@@ -848,6 +858,14 @@ class Agent:
         self.sink.tasks_updated(list(self.tasks))
         self._save_plan()
         return f"Progress of '{cur['title']}': {pct}%."
+
+    def set_ctx(self, n: int | None) -> None:
+        """Change the context size now (None: follow the model again). The conversation is shrunk
+        to fit before the next request if needed; Ollama reloads the model with the new size."""
+        self.fixed_ctx = n
+        self.model = self.model          # the setter works out num_ctx and its source again
+        if n:
+            self.ctx_source = "/ctx"
 
     def think_value(self) -> bool | str | None:
         """What to send as Ollama's `think` for the current model."""

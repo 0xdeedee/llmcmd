@@ -71,3 +71,17 @@ def test_cli_context_choice(fake_ollama, workspace, isolated_home, extra, env, w
                     "--no-start", "-r", str(workspace), *extra, "hi"], env=e, check=True,
                    capture_output=True, timeout=60)
     assert server.requests[0]["options"] == {"num_ctx": want}
+
+
+def test_ctx_remembered_with_the_command_is_used_at_startup(fake_ollama, workspace, isolated_home):
+    import json
+    import os
+    server = fake_ollama(lambda req, n: {"content": "ok"})
+    server.modelfile_ctx = {"qwen3:32b": 40960}
+    (isolated_home / ".llmcmd").mkdir(exist_ok=True)
+    (isolated_home / ".llmcmd" / "config.json").write_text(json.dumps({"ctx": 262144}))
+    e = dict(os.environ, HOME=str(isolated_home))
+    e.pop("LLMCMD_CTX", None)
+    subprocess.run([sys.executable, "-m", "llmcmd", "--host", server.url, "-m", "qwen3:32b", "--once",
+                    "--no-start", "-r", str(workspace), "hi"], env=e, check=True, capture_output=True, timeout=60)
+    assert server.requests[0]["options"] == {"num_ctx": 262144}      # wins over the model's own 40960
