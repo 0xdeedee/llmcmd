@@ -80,10 +80,13 @@ async def test_every_chat_line_is_selectable(fake_ollama, workspace):
         selected = app.screen.get_selected_text() or ""
         for part in ["$> scan", "▸ list_dir", "✓ .git/", "◆ qwen3:32b", "Projects", "C code", "That's all."]:
             assert part in selected, part
-        # copy-on-select: releasing the mouse already put it on the clipboard
-        assert copied == [selected]
-        await pilot.press("ctrl+c")                 # Ctrl-C also copies, instead of interrupting
-        assert copied[-1] == selected and not app.busy
+        # marking only marks: nothing reaches the clipboard on its own (over SSH that would be
+        # the clipboard of the machine you sit at), just a hint
+        assert copied == []
+        await pilot.pause(0.2)
+        assert any("Ctrl-C copies" in str(n.message) for n in app._notifications)
+        await pilot.press("ctrl+c")                 # Ctrl-C copies, instead of interrupting
+        assert copied == [selected] and not app.busy
         # a plain click (no selection) copies nothing more
         n = len(copied)
         await pilot.click(log, offset=(2, 20))

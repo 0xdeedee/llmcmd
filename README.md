@@ -243,8 +243,8 @@ Permission questions and the model picker open as pop-up dialogs.
 | **`\` then Enter** | Start a new line in the input instead of sending |
 | **↑ / ↓** | Move through wrapped lines. At the top or bottom line, step through previous inputs, including ones from earlier sessions. |
 | **Esc** | Interrupt the model right away, even while Ollama is still loading the model. Also stops a running shell command. |
-| **Mouse drag** | Mark text anywhere in the chat. It's **copied automatically** when you release the button; paste with Cmd-V. |
-| **Ctrl-C** | Copy the marked text again and clear the highlight. With nothing marked, it works like Esc. |
+| **Mouse drag** | Mark text anywhere in the chat. Marking alone doesn't copy anything; press **Ctrl-C** to copy it, then paste with Cmd-V. |
+| **Ctrl-C** | Copy the marked text and clear the highlight. With nothing marked, it works like Esc. |
 | **F2** (Fn+F2 on Mac keyboards) or `/select` | **Select mode**: hands the mouse back to your terminal, so its own drag-marking and **Cmd-C** work as usual. Wheel, ↑/↓ and PgUp/PgDn scroll the chat. Press F2 again to return. |
 | **PgUp / PgDn**, mouse wheel | Scroll the chat |
 | **Ctrl-D** | Quit |
@@ -605,7 +605,7 @@ The model can only work inside the folder llmcmd was started in. To let it work 
 The model doesn't support tool calling well. Switch to one from the list above.
 
 **I marked text, but the terminal's Copy menu (or Cmd-C) is greyed out**
-That's expected. The highlight is drawn by llmcmd, not by the terminal, so the terminal doesn't know anything is selected. You don't need its Copy command: llmcmd already copied the text when you released the mouse, so just paste with Cmd-V.
+That's expected. The highlight is drawn by llmcmd, not by the terminal, so the terminal doesn't know anything is selected. Press **Ctrl-C** instead: llmcmd copies the marked text, and you paste it with Cmd-V. Marking never copies by itself, so when you work on a remote machine over SSH, nothing lands on your own clipboard unless you ask for it.
 
 **I want my terminal's own marking instead**
 Full-screen apps capture the mouse, so your terminal's own marking is blocked by default. You can:

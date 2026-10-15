@@ -6,6 +6,9 @@ All notable changes to llmcmd are listed here. The format follows
 
 ## [Unreleased]
 
+### Changed (copying)
+- **Marking text no longer copies it automatically.** Releasing the mouse only shows "Marked N lines. Ctrl-C copies."; Ctrl-C (or `/copy`) puts it on the clipboard. Copy-on-select was confusing over SSH, where it filled the clipboard of the machine you sit at.
+
 ### Security
 - **Every program in a shell command needs approval**, not just the first: `git status && rm -rf build` asks about `rm` even after `git` was approved (it was waved through before). Commands are split at `;`, `&&`, `||`, `|`, `&`. Inline code (`bash -c`, `python -c`, `curl … | sh`), `sudo`/`su`/`doas`/`eval` and command substitution are asked about every time and never remembered. Also fixes `make;` being stored with its semicolon.
 - The README no longer claims shell commands are confined to the project folder; only the file tools are.

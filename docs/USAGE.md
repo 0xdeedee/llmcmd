@@ -187,7 +187,7 @@ $> convert every tab-indented .py file in scripts/ to 4 spaces
 
 The full-screen mode captures the mouse, so there are three ways to copy:
 
-1. **Inside llmcmd:** drag across the text. It's copied automatically when you release the mouse, and a "Copied N lines" message confirms it. Paste with **Cmd-V**. The terminal's own Copy menu item and Cmd-C stay greyed out, because the highlight belongs to llmcmd, not the terminal. You don't need them.
+1. **Inside llmcmd:** drag across the text, then press **Ctrl-C**. A "Copied N lines" message confirms it; paste with **Cmd-V**. Marking alone copies nothing, which keeps your clipboard untouched when you work on a remote machine over SSH. The terminal's own Copy menu item and Cmd-C stay greyed out, because the highlight belongs to llmcmd, not the terminal.
 2. **With your terminal's own selection:** press **F2** (Fn+F2 on most Mac keyboards) or type `/select`. The status bar shows **SELECT MODE**. Now mark text as usual and press **Cmd-C**. Press F2 again to return. To always start this way, run `llmcmd --no-mouse`.
 3. **No mouse:** `/copy` copies the last answer, and `/copy all` copies the whole conversation.
 
@@ -295,8 +295,8 @@ More detail, including host keys, `--config` and defaults, is in the README unde
 | `\` + Enter | New line in the input |
 | ↑ / ↓ | Earlier inputs (also from past sessions) |
 | Esc | Stop the model, or a running command |
-| Mouse drag | Mark text; it's copied when you release |
-| Ctrl-C | Copy the marked text again, or stop if nothing is marked |
+| Mouse drag | Mark text (Ctrl-C copies it) |
+| Ctrl-C | Copy the marked text, or stop if nothing is marked |
 | F2 | Select mode: your terminal's own marking and Cmd-C |
 | PgUp / PgDn, wheel | Scroll |
 | Ctrl-D | Quit |

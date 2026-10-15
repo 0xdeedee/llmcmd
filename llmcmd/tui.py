@@ -49,7 +49,7 @@ HELP = """\
 /context [mode]   old context: compact (default), drop, or step (forget each finished plan step)
 /exit             quit (or Ctrl-D)
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
-Mouse-drag marks text anywhere in the chat and copies it when you release the button (paste with Cmd-V).
+Mouse-drag marks text anywhere in the chat; Ctrl-C copies the marked text (paste with Cmd-V).
 F2 toggles select mode: the terminal's own mouse marking and Cmd-C work (PgUp/PgDn scroll).
 Keys: Enter send · \\ then Enter new line · Esc (or Ctrl-C with nothing selected) interrupt · ↑/↓ input history · PgUp/PgDn scroll"""
 
@@ -394,7 +394,7 @@ class LlmcmdApp(App):
         super().__init__()
         self.select_mode = False          # True = mouse released to the terminal (native selection)
         self._start_in_select = select_mode
-        self._last_copied = ""            # last auto-copied selection (avoids copying twice)
+        self._hinted = ""                 # last marked text the "Ctrl-C copies" hint was shown for
         self.transcript: list[str] = []   # plain-text copy of the chat, for /copy
         self.last_reply = ""
         self.agent = agent
@@ -967,30 +967,23 @@ class LlmcmdApp(App):
             except (OSError, subprocess.SubprocessError):
                 pass
 
-    # Copy-on-select: the highlight is drawn by llmcmd, not by the terminal, so the
-    # terminal's own Copy menu / Cmd-C can't see it. Copy as soon as the mouse is released.
     def on_resize(self, event: events.Resize) -> None:
         if self.query("#planbox"):            # resize events can come before the layout exists
             self.update_plan_box(event.size.width)   # hide or show it as the window gets narrow or wide
 
+    # The highlight is drawn by llmcmd, not by the terminal, so the terminal's own Copy can't
+    # see it. Marking only marks: nothing goes to the clipboard until you press Ctrl-C (or /copy).
+    # That matters over SSH, where copying lands on the clipboard of the machine you sit at.
     def on_mouse_up(self, event: events.MouseUp) -> None:
         if not self.select_mode:
-            self.set_timer(0.05, self._auto_copy_selection)
+            self.set_timer(0.05, self._selection_hint)
 
-    def _auto_copy_selection(self) -> None:
+    def _selection_hint(self) -> None:
         text = self.screen.get_selected_text() or ""
-        focused = self.focused
-        if not text and isinstance(focused, TextArea):
-            text = focused.selected_text or ""
-        if not text.strip():
-            self._last_copied = ""
-            return
-        if text == self._last_copied:
-            return
-        self._last_copied = text
-        self._copy(text)
-        lines = text.count("\n") + 1
-        self.notify(f"Copied {lines} line{'s' if lines != 1 else ''}. Paste with Cmd-V.", timeout=2)
+        if text.strip() and text != self._hinted:
+            self._hinted = text
+            lines = text.count("\n") + 1
+            self.notify(f"Marked {lines} line{'s' if lines != 1 else ''}. Ctrl-C copies.", timeout=2)
 
     def action_copy_or_interrupt(self) -> None:
         focused = self.focused
@@ -1002,7 +995,7 @@ class LlmcmdApp(App):
         if text:
             self._copy(text)
             self.screen.clear_selection()
-            self._last_copied = ""
+            self._hinted = ""
             lines = text.count("\n") + 1
             self.notify(f"Copied {lines} line{'s' if lines != 1 else ''}.", timeout=1.5)
             return
