@@ -279,6 +279,8 @@ CONTEXT_MODES = {
 
 
 class Agent:
+    prompt_extra = ""                  # appended to the system prompt (voice mode's rules)
+
     @property
     def model(self) -> str:
         return self._model
@@ -307,8 +309,9 @@ class Agent:
 
     def __init__(self, client: OllamaClient, model: str, ws: Workspace, perms: Permissions,
                  num_ctx: int | None = None, max_steps: int = 0, verbose: bool = False,
-                 sink: "ui.Sink | None" = None) -> None:
+                 sink: "ui.Sink | None" = None, prompt_extra: str = "") -> None:
         self.client = client
+        self.prompt_extra = prompt_extra
         self.fixed_ctx = num_ctx       # --ctx / LLMCMD_CTX / server ctx; None = follow the model
         self.num_ctx = num_ctx
         self.ctx_source = "--ctx" if num_ctx else ""
@@ -388,6 +391,7 @@ class Agent:
             prompt += (f"\nProject instructions from {self.instructions_file}, written by the user. "
                        f"Follow them; they take precedence over the general rules above:\n"
                        f"<project_instructions>\n{text}\n</project_instructions>\n")
+        prompt += self.prompt_extra
         self.messages: list[dict] = [{"role": "system", "content": prompt}]
 
     def _load_instructions(self) -> tuple[str | None, str]:

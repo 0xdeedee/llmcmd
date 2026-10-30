@@ -7,12 +7,15 @@ import atexit
 import time
 import json
 import os
+import re
 import shlex
 import sys
 from pathlib import Path
 
 from . import REPO_URL, __version__, ui
 from . import config as hostcfg
+from . import voice
+from .voice import ACTIONS as VOICE_ACTIONS
 from .agent import CONTEXT_MODES, THINK_LEVELS, Agent, parse_ctx
 from .ollama_client import OllamaClient, OllamaError
 from .permissions import Permissions
@@ -391,9 +394,11 @@ def main(argv: list[str] | None = None) -> None:
   llmcmd --ctx 65536                      bigger context for large jobs
   llmcmd --remote buildbox                work on another machine over SSH
   llmcmd --server gpubox                  use the Ollama running on another machine
+  llmcmd --voice "what changed today"     short spoken answer (Siri); --json for apps
 
 in the chat:  /help commands · Esc interrupt · F2 select mode · Ctrl-D quit
 note:         the conversation is not saved; each new run starts with an empty context
+              (--voice keeps it for 15 minutes, for follow-up questions)
 guide:        https://github.com/0xDEEDEE/llmcmd/blob/main/docs/USAGE.md
 home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""")
     p.add_argument("prompt", nargs="*", help="first message; the chat continues afterwards (use --once to exit)")
@@ -460,8 +465,47 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                         "(env LLMCMD_CONTEXT_MODE; /context switches and remembers it)")
     p.add_argument("--no-start", action="store_true",
                    help="don't start Ollama / vLLM automatically when it isn't running")
+    v = p.add_argument_group("voice (Siri; see mac/ for the Siri app)")
+    v.add_argument("--voice", action="store_true",
+                   help="answer once, as a short plain-text answer for reading aloud. Nothing else is "
+                        "printed; a recent conversation in this folder is continued")
+    v.add_argument("--json", action="store_true",
+                   help="with --voice / --plan-status: print one JSON object (answer, spoken text, plan, "
+                        "changed files) for an app")
+    v.add_argument("--voice-actions", choices=VOICE_ACTIONS, default=None,
+                   help="what a voice request may do besides reading: none (default), saved (only what "
+                        "you approved in llmcmd before), all (everything, like -y) (env LLMCMD_VOICE_ACTIONS)")
+    v.add_argument("--new", action="store_true", help="with --voice: start a new conversation")
+    v.add_argument("--resume", action="store_true",
+                   help="with --voice or --once: continue this folder's unfinished plan, then exit")
+    v.add_argument("--plan-status", action="store_true",
+                   help="say where this folder's plan stands (no model needed), then exit")
     p.add_argument("--version", action="version", version=f"llmcmd {__version__}")
     args = p.parse_args(argv)
+    if not (args.voice or args.plan_status):
+        _run(args)
+        return
+    # Voice and plan status: stdout carries only the answer; everything else goes to stderr,
+    # and errors come back in the same form as answers.
+    out, sys.stdout = sys.stdout, sys.stderr
+    try:
+        _run(args, out)
+    except SystemExit as e:
+        if e.code in (None, 0):
+            raise
+        msg = re.sub(r"\x1b\[[0-9;]*m", "", str(e.code)).strip()
+        if args.json:
+            out.write(json.dumps({"ok": False, "error": msg, "answer": "", "spoken":
+                                  "llmcmd couldn't answer: " + voice.speakable(msg, 200)}) + "\n")
+        else:
+            out.write("llmcmd couldn't answer: " + voice.speakable(msg, 200) + "\n")
+        out.flush()
+        raise SystemExit(1) from None
+    finally:
+        sys.stdout = out
+
+
+def _run(args, out=None) -> None:
 
     # ---- hosts file: remote machines to work on, remote Ollama servers
     if args.init_config:
@@ -519,7 +563,9 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     args.ctx = args.ctx or _load_config().get("ctx") or None      # remembered with /ctx
 
     # ---- start the local server if nothing is listening yet
-    if backend == "vllm":
+    if args.plan_status:
+        pass                               # reads a file; no model needed
+    elif backend == "vllm":
         from .vllm_server import VllmServer
         vargs = args.vllm_args if args.vllm_args is not None else os.environ.get("LLMCMD_VLLM_ARGS", "")
         server = VllmServer(client, extra_args=shlex.split(vargs or ""), api_key=api_key,
@@ -569,7 +615,19 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         if not root.is_dir():
             sys.exit(ui.red(f"Root folder does not exist: {root}"))
 
-    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not args.once
+    if args.plan_status:
+        from .plan import PlanStore
+        state = (Workspace(root, fs=fs) if fs else Workspace(root)).state_dir()
+        plan = PlanStore(state).load()
+        if args.json:
+            out.write(json.dumps({"ok": True, "spoken": voice.plan_status_text(plan),
+                                  "plan": voice.plan_summary(plan)}, ensure_ascii=False) + "\n")
+        else:
+            out.write(voice.plan_status_text(plan) + "\n")
+        return
+
+    interactive = sys.stdin.isatty() and sys.stdout.isatty() and not args.once and not args.voice \
+        and not args.resume
     use_tui = interactive and not args.plain
     if use_tui:
         try:
@@ -585,9 +643,20 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     else:
         model = pick_model(client, args.model, interactive)
     ws = Workspace(root, command_timeout=args.timeout, fs=fs) if fs else Workspace(root, command_timeout=args.timeout)
-    perms = Permissions(ws.state_dir(), auto_approve=args.yes)
+    if args.voice:
+        actions = "all" if args.yes else (args.voice_actions or
+                                          os.environ.get("LLMCMD_VOICE_ACTIONS", "").strip().lower() or "none")
+        if actions not in VOICE_ACTIONS:
+            sys.exit(ui.red(f"Unknown --voice-actions {actions!r}. Use: {', '.join(VOICE_ACTIONS)}"))
+        perms = Permissions(ws.state_dir(), auto_approve=actions == "all", asker=voice.deny_asker,
+                            use_saved=actions == "saved")
+    else:
+        perms = Permissions(ws.state_dir(), auto_approve=args.yes)
     agent = Agent(client, model, ws, perms, num_ctx=args.ctx, max_steps=args.max_steps,
-                  verbose=verbose)
+                  verbose=verbose, **({"sink": voice.VoiceSink(), "prompt_extra": voice.voice_prompt(actions)}
+                                      if args.voice else {}))
+    if args.voice and args.new:
+        voice.forget_session(ws.state_dir())
     agent.context_mode = context_mode
     agent.allow_start = not args.no_start
     think = args.think or os.environ.get("LLMCMD_THINK", "").strip().lower() or _load_config().get("think")
@@ -609,6 +678,22 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
     agent.on_text_tools = lambda m: _save_config(text_tool_models=sorted(agent.text_tool_models))
 
     first = " ".join(args.prompt).strip() or None
+    if args.voice:
+        if not first and not args.resume:
+            sys.exit(ui.red("Nothing to answer: give the question, or --resume."))
+        code = voice.run(agent, first, resume=args.resume, keep=not args.new, as_json=args.json, out=out)
+        if code:
+            raise SystemExit(code)
+        return
+    if args.resume:
+        if not agent.saved_plan():
+            sys.exit(ui.red("There is no plan to continue in this folder."))
+        try:
+            agent.resume()
+        except OllamaError as e:
+            sys.exit(ui.red(str(e)))
+        print()
+        return
     if use_tui:
         run_tui(agent, client, first, _load_config, _save_config, select_mode=args.no_mouse)
     elif interactive:

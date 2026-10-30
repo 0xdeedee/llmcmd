@@ -13,7 +13,8 @@ from typing import Callable
 
 from . import ui
 
-# asker(key, summary) -> (choice, reason); choice is "y" (allow+remember), "o" (once) or "n"
+# asker(key, summary) -> (choice, reason); choice is "y" (allow+remember), "o" (once), "n" (no),
+# or "r" (refused without asking anyone; reason is the whole message for the model)
 Asker = Callable[[str, str], "tuple[str, str]"]
 
 
@@ -39,9 +40,12 @@ def console_asker(key: str, summary: str) -> tuple[str, str]:
 
 
 class Permissions:
-    def __init__(self, state_dir: Path, auto_approve: bool = False, asker: Asker = console_asker) -> None:
+    def __init__(self, state_dir: Path, auto_approve: bool = False, asker: Asker = console_asker,
+                 use_saved: bool = True) -> None:
         """`state_dir` is where approvals are stored: <project>/.llmcmd for local
-        workspaces (Workspace.state_dir()), ~/.llmcmd/remotes/<host> for remote ones."""
+        workspaces (Workspace.state_dir()), ~/.llmcmd/remotes/<host> for remote ones.
+        use_saved=False ignores earlier approvals (voice mode: everything goes to the asker)."""
+        self.use_saved = use_saved
         self.file = Path(state_dir) / "permissions.json"
         self.auto_approve = auto_approve
         self.asker = asker
@@ -69,7 +73,7 @@ class Permissions:
         if self.auto_approve:
             return True, ""
         self._load()  # another llmcmd instance in this folder may have approved it meanwhile
-        if remember and key in self.approved:
+        if remember and self.use_saved and key in self.approved:
             return True, ""
         choice, reason = self.asker(key, summary)
         if choice == "y" and remember:
@@ -80,4 +84,6 @@ class Permissions:
             return True, ""
         if choice == "o":
             return True, ""
+        if choice == "r":                  # refused by a rule, not by the user (voice mode)
+            return False, reason
         return False, "User denied permission." + (f" Reason: {reason}" if reason else "")
