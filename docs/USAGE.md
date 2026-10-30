@@ -297,6 +297,10 @@ llmcmd --stop-server                                   # vLLM keeps running betw
 
 If `vllm` isn't on your PATH, point llmcmd at it: `export LLMCMD_VLLM=/opt/vllm/.venv/bin/vllm`. A vLLM server in the hosts file gets `type = "vllm"`. See [Using vLLM](../README.md#using-vllm) for the details.
 
+**Asking by voice (Siri)**
+
+On a Mac, the Siri app in [`mac/`](../mac/README.md) lets you say “Hey Siri, ask llmcmd about yoyo” and hear your own model's answer. Build it once with `mac/build.sh` (needs Xcode), then add your project folders in its menu bar window. By voice, llmcmd only reads and searches unless you allow more. Without the app, `llmcmd --voice "question"` prints just the short answer, for your own scripts and shortcuts.
+
 ## 11. Cheat sheet
 
 **Keys**

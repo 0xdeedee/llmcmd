@@ -7,7 +7,6 @@ import socket
 import time
 
 import pytest
-
 from conftest import call
 
 from llmcmd import cli, voice
@@ -77,13 +76,13 @@ def test_changes_are_refused_by_voice_even_if_approved_before(fake_ollama, works
         return {"content": "ok: " + req["messages"][-1]["content"][:40]}
 
     server = fake_ollama(script)
-    code, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new", "write x")
+    _, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new", "write x")
     data = json.loads(out)
     assert data["denied"] == 1 and not (workspace / "x.txt").exists()
     assert "Refused: this is voice mode" in data["answer"]
 
     # "saved": what was approved in llmcmd before is allowed
-    code, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new",
+    _, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new",
                     "--voice-actions", "saved", "write x")
     data = json.loads(out)
     assert data["denied"] == 0 and (workspace / "x.txt").read_text() == "hi"
@@ -92,7 +91,7 @@ def test_changes_are_refused_by_voice_even_if_approved_before(fake_ollama, works
     # …but nothing that wasn't approved: nobody can say yes by voice
     (workspace / "x.txt").unlink()
     (workspace / ".llmcmd" / "permissions.json").write_text(json.dumps({"approved": []}))
-    code, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new",
+    _, out = run(capsys, *base(server, workspace), "--voice", "--json", "--new",
                     "--voice-actions", "saved", "write x")
     assert json.loads(out)["denied"] == 1 and not (workspace / "x.txt").exists()
 
@@ -161,7 +160,7 @@ def test_plan_status_needs_no_server(workspace, capsys):
 
 def test_voice_resume_continues_the_plan(fake_ollama, workspace, capsys):
     server = fake_ollama(lambda req, n: {"content": "nothing to resume"})
-    code, out = run(capsys, *base(server, workspace), "--voice", "--resume")
+    _, out = run(capsys, *base(server, workspace), "--voice", "--resume")
     assert out == "There is no plan to continue in this project.\n"
 
     _plan(workspace)
@@ -177,7 +176,7 @@ def test_voice_resume_continues_the_plan(fake_ollama, workspace, capsys):
 
     server = fake_ollama(script)
     server.requests.append({})            # numbering: the first real request is n == 1
-    code, out = run(capsys, *base(server, workspace), "--voice", "--json", "--resume")
+    _, out = run(capsys, *base(server, workspace), "--voice", "--json", "--resume")
     data = json.loads(out)
     assert data["ok"] and data["spoken"] == "The driver is ported and the tests pass."
     assert data["plan"]["finished"] and data["plan"]["done"] == 3

@@ -60,6 +60,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Big tasks and the context window](#big-tasks-and-the-context-window)
 - [Choosing a model](#choosing-a-model)
 - [Using vLLM](#using-vllm)
+- [Siri and voice](#siri-and-voice)
 - [Remote hosts](#remote-hosts)
 - [Running several instances](#running-several-instances)
 - [Files llmcmd creates](#files-llmcmd-creates)
@@ -273,6 +274,12 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--api-key KEY` | `VLLM_API_KEY` | none | API key of a vLLM server started with `--api-key` |
 | `--vllm-args ARGS` | `LLMCMD_VLLM_ARGS` | none | Extra arguments when llmcmd starts `vllm serve`, e.g. `"--tensor-parallel-size 2"` |
 | `--stop-server` | | | Stop the vLLM server llmcmd started, then exit |
+| `--voice` | | off | Answer once, printing only a short plain-text answer to read aloud. See [Siri and voice](#siri-and-voice). |
+| `--json` | | off | With `--voice` / `--plan-status`: one JSON object for apps |
+| `--voice-actions WHAT` | `LLMCMD_VOICE_ACTIONS` | `none` | What a voice request may do besides reading: `none`, `saved` (what you approved before), `all` |
+| `--new` | | | With `--voice`: start a new conversation instead of continuing the recent one |
+| `--resume` | | | With `--voice` or `--once`: continue the folder's unfinished plan, then exit |
+| `--plan-status` | | | Say where the folder's plan stands (no model needed), then exit |
 | `-1`, `--once` | | off | Answer the prompt and exit |
 | `--remote NAME` | | none | Work on the machine `[hosts.NAME]` from the hosts file, over SSH |
 | `--server NAME` | | none | Use the server `[servers.NAME]` (Ollama or vLLM) from the hosts file |
@@ -488,6 +495,25 @@ api_key_env = "VLLM_API_KEY"
 model   = "Qwen/Qwen3-32B"
 ```
 
+## Siri and voice
+
+llmcmd can answer by voice. The Siri app in [`mac/`](mac/README.md) adds “Ask llmcmd”, “llmcmd plan status”, “Continue the plan in llmcmd” and “Stop llmcmd” to Siri, Shortcuts and Spotlight on macOS. Siri only handles the voice; your own model answers.
+
+Underneath is **voice mode**, which any voice front end or script can use:
+
+```bash
+llmcmd --voice -r ~/devel/yoyo "why does the build fail?"
+llmcmd --voice --json -r ~/devel/yoyo "and how do I fix it?"   # one JSON line for apps
+llmcmd --plan-status -r ~/devel/yoyo                          # instant, no model needed
+llmcmd --voice --resume -r ~/devel/yoyo                       # carry on with the plan
+```
+
+- **Only the answer is printed.** The model is told it is being read aloud: a few short sentences, no Markdown or code. llmcmd also strips what slips through and cuts long answers at a sentence.
+- **Nobody can approve actions by voice.** By default a voice request may only read and search; changes and commands are refused and the model says what it would have done. `--voice-actions saved` allows what you approved before in the llmcmd window for that folder; `all` (or `-y`) allows everything.
+- **Follow-up questions work.** The voice conversation of a folder is kept for 15 minutes in `.llmcmd/voice-session.json`; `--new` starts over.
+- **Errors come back as answers** (“llmcmd couldn't answer: Cannot reach Ollama …”), so Siri says what went wrong; messages such as starting Ollama go to stderr.
+- With `--json` the line holds `ok`, `error`, `answer` (full text), `spoken` (for reading aloud), `plan` (request, steps done/total, current and next step), `changed_files`, `model` and `seconds`.
+
 ## Remote hosts
 
 llmcmd doesn't have to do everything on one machine. Two things can each be local or remote, in any combination:
@@ -596,6 +622,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 |---|---|
 | `~/.llmcmd/config.json` | Last model you picked, verbose on/off, plan box on/off, context mode, and which models need text tool mode |
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
+| `<project>/.llmcmd/voice-session.json` | The last voice conversation of that folder, for follow-up questions (used for 15 minutes) |
 | `~/.llmcmd/vllm.log`, `vllm.json` | Output of the `vllm serve` that llmcmd started, and what it was started with (so the next llmcmd can take it over) |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
 | `<project>/.llmcmd/permissions.json` | Permissions you approved for that project |
@@ -604,7 +631,7 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 | `~/.llmcmd/known_hosts` | Keys of remote machines you chose to trust |
 | `~/.llmcmd/remotes/<host>/permissions.json` | Permissions you approved for a remote workspace (kept on your machine) |
 
-**The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context. Only the plan file is kept, so unfinished work can be resumed.
+**The conversation itself is never saved.** The model's context lives only in memory while llmcmd runs. Every new start of the application (and every `/clear`) begins with an empty context. Only the plan file is kept, so unfinished work can be resumed. The exception is voice mode, which keeps the last voice conversation for 15 minutes so follow-up questions work.
 
 ## Troubleshooting
 
@@ -681,6 +708,7 @@ llmcmd/
 ├── docs/USAGE.md           step-by-step guide for new users
 ├── assets/                 screenshots used in this README
 ├── hosts.example.toml      example hosts file (remote machines and Ollama servers)
+├── mac/                    llmcmd for Siri: a macOS menu bar app (Xcode project, App Intents)
 ├── tests/                  pytest suite (fake Ollama and in-process SSH server; no GPU or second machine needed)
 └── llmcmd/
     ├── __main__.py         `python -m llmcmd`
@@ -691,6 +719,7 @@ llmcmd/
     ├── ollama_server.py    starts and restarts a local `ollama serve`
     ├── openai_client.py    the same for vLLM and other OpenAI-compatible servers (/v1/chat/completions)
     ├── vllm_server.py      starts, restarts and stops a local `vllm serve`
+    ├── voice.py            voice mode: spoken answers, JSON, voice conversations, plan status
     ├── tools.py            file and shell tools, confined to the project folder
     ├── fs.py               filesystem backends: the tools' view of "the disk" (local)
     ├── remote.py           the SSH backend: SFTP files, remote commands, host keys, reconnect

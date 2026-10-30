@@ -6,6 +6,12 @@ All notable changes to llmcmd are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (Siri and voice)
+- **llmcmd for Siri** (`mac/`): a macOS menu bar app that gives Siri, Shortcuts and Spotlight the actions “Ask llmcmd” (about a named project; follow-ups continue the conversation), “llmcmd plan status”, “Continue the plan in llmcmd”, “Stop llmcmd” and “New llmcmd conversation”. Answers that take longer than Siri waits arrive as a notification. Settings: project folders (the names Siri understands, a default), llmcmd's path, what voice requests may do, extra options. Built and installed with `mac/build.sh`.
+- **Voice mode** (`--voice`): answers once and prints only a short plain-text answer for reading aloud (the model is told so; Markdown and code are stripped; long answers are cut at a sentence). Changes and commands are refused, since nobody can approve them by voice; `--voice-actions saved` allows what was approved before, `all` everything. The folder's voice conversation is kept for 15 minutes for follow-ups (`--new` starts over). Errors come back as answers.
+- `--json`: one JSON object with the answer, the spoken text, plan progress, changed files and errors.
+- `--plan-status`: where the folder's plan stands, without a model. `--resume` continues the plan from the command line (with `--voice` or `--once`).
+
 ### Added (vLLM)
 - **vLLM backend** (`--backend vllm`, `LLMCMD_BACKEND`, or `type = "vllm"` for a `[servers.…]` entry): llmcmd talks to vLLM's OpenAI-compatible API (`/v1/models`, streaming `/v1/chat/completions` with native tool calling). It also works with SGLang, llama-server, LM Studio and other OpenAI-compatible servers. API keys come from `--api-key`, `VLLM_API_KEY`, or `api_key` / `api_key_env` in the hosts file.
 - **llmcmd starts vLLM itself** when nothing answers locally: `vllm serve <model>` with `--max-model-len` from `--ctx`, the tool-call and reasoning parsers that fit the model, and anything from `--vllm-args`. It waits up to 30 minutes, showing progress from `~/.llmcmd/vllm.log`, and shows the log's last lines if the start fails. The server keeps running after llmcmd exits, and the next llmcmd takes it over. `--stop-server` ends it. `LLMCMD_VLLM` points at a vLLM in its own venv.

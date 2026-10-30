@@ -17,3 +17,8 @@ venv/
 .DS_Store
 .idea/
 .vscode/
+
+# Xcode (mac/)
+xcuserdata/
+*.xcworkspace/xcuserdata/
+DerivedData/

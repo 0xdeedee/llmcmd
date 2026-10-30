@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Other names Siri accepts for the app: "llmcmd" is hard to say -->
+	<key>INAlternativeAppNames</key>
+	<array>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>LLM command</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>el el em command</string>
+		</dict>
+		<dict>
+			<key>INAlternativeAppName</key>
+			<string>L L M C M D</string>
+			<key>INAlternativeAppNamePronunciationHint</key>
+			<string>el el em see em dee</string>
+		</dict>
+	</array>
+</dict>
+</plist>
