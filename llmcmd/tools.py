@@ -301,15 +301,20 @@ _INLINE = {"python": ("-c",), "python3": ("-c",), "python2": ("-c",), "node": ("
            "perl": ("-e", "-E"), "ruby": ("-e",), "php": ("-r",), "osascript": ("-e",)}
 _ALWAYS_ASK = {"sudo", "su", "doas", "eval", "pkexec"}
 _WRAPPERS = {"env", "time", "nohup", "nice", "command", "builtin", "exec", "xargs", "timeout", "stdbuf"}
+# Shell keywords: the first group is followed by a command (`then rm x`), the second starts or
+# ends a construct and runs nothing itself (`for f in *`, `fi`).
+_KEYWORDS_BEFORE_COMMAND = {"if", "then", "else", "elif", "do", "while", "until"}
+_KEYWORDS_NO_COMMAND = {"for", "select", "case", "esac", "fi", "done", "function"}
 
 
 def command_programs(command: str) -> list[tuple[str, str]]:
     """Every program a shell command runs, in order, as (permission name, reason to always ask).
 
-    The command is split at ;, &&, ||, | and &, so `git status && rm -rf build` yields both
-    git and rm. The reason is "" for ordinary programs (asked once, then remembered) and a
-    short text for ones that are asked about every time: shells and interpreters running
-    inline code (`bash -c`, `python -c` …), sudo-like programs, and command substitution."""
+    The command is split at ;, &&, ||, |, & and line ends, so `git status && rm -rf build`
+    yields both git and rm; shell keywords (`if … then rm x`) are looked through. The reason
+    is "" for ordinary programs (asked once, then remembered) and a short text for ones that
+    are asked about every time: shells and interpreters running inline code (`bash -c`,
+    `python -c` …), sudo-like programs, command and process substitution, here-documents."""
     out: list[tuple[str, str]] = []
     seen: set[str] = set()
 
@@ -319,9 +324,17 @@ def command_programs(command: str) -> list[tuple[str, str]]:
             seen.add(key)
             out.append((key, why))
 
-    if "$(" in command or "`" in command:
-        add("command substitution", "runs a command hidden inside $(…) or backticks")
-    lex = shlex.shlex(command, posix=True, punctuation_chars=True)
+    if "$(" in command or "`" in command or "<(" in command or ">(" in command:
+        add("command substitution", "runs a command hidden inside $(…), <(…) or backticks")
+    if "<<" in command:
+        # the text after it is input (often code for a shell or interpreter), not commands:
+        # ask every time, and read program names only up to the end of that line
+        add("here-document", "runs or feeds text written inside the command")
+        command = command[:command.index("<<")] + command[command.index("<<"):].split("\n", 1)[0]
+    command = command.replace("\\\n", " ")       # a backslash at a line end joins the lines
+    lex = shlex.shlex(command, posix=True, punctuation_chars="();<>|&\n")
+    lex.whitespace = " \t\r"              # a line end separates commands, like ;
+    lex.commenters = ""                    # (shlex would swallow the line end after a # comment)
     lex.whitespace_split = True
     try:
         tokens = list(lex)
@@ -330,7 +343,11 @@ def command_programs(command: str) -> list[tuple[str, str]]:
     segment: list[str] = []
     piped = False                           # this segment reads the previous one's output
     for tok in tokens + [";"]:
-        if tok and set(tok) <= set(";&|()"):
+        if tok and (set(tok) <= set(";&|()\n") or (set(tok) <= set("<>()") and "(" in tok)):
+            for n, w in enumerate(segment):
+                if w.startswith("#"):       # a comment runs to the end of the line
+                    del segment[n:]
+                    break
             words = [w for w in segment if w not in ("!", "{", "}")]
             segment = []
             from_pipe, piped = piped, tok == "|"
@@ -340,6 +357,10 @@ def command_programs(command: str) -> list[tuple[str, str]]:
                 w = words[i]
                 if "=" in w and not w.startswith(("=", "/", ".", "-")) and w.split("=")[0].isidentifier():
                     i += 1
+                elif w in _KEYWORDS_BEFORE_COMMAND:
+                    i += 1
+                elif w in _KEYWORDS_NO_COMMAND:
+                    i = len(words)
                 elif os.path.basename(w) in _WRAPPERS:
                     i += 1
                     while i < len(words) and words[i].startswith("-"):

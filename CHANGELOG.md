@@ -23,6 +23,7 @@ All notable changes to llmcmd are listed here. The format follows
 
 ### Security
 - **Every program in a shell command needs approval**, not just the first: `git status && rm -rf build` asks about `rm` even after `git` was approved (it was waved through before). Commands are split at `;`, `&&`, `||`, `|`, `&`. Inline code (`bash -c`, `python -c`, `curl … | sh`), `sudo`/`su`/`doas`/`eval` and command substitution are asked about every time and never remembered. Also fixes `make;` being stored with its semicolon.
+- Commands are also split at line ends, and shell keywords are looked through: a second line, or `if … then rm x`, `for … do rm x`, no longer hides a program from the approval prompt. Process substitution (`<(…)`) and here-documents (`<<EOF`) are asked about every time.
 - The README no longer claims shell commands are confined to the project folder; only the file tools are.
 
 ### Added

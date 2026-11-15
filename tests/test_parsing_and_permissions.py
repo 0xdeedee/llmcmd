@@ -79,6 +79,33 @@ def test_command_programs(cmd, want):
     assert command_programs(cmd) == want
 
 
+@pytest.mark.parametrize("cmd,want", [
+    ("git status\nrm -rf x", [("git", ""), ("rm", "")]),                  # a line end separates too
+    ("git status # note\nrm x", [("git", ""), ("rm", "")]),               # even after a comment
+    ("git status ||\n rm x", [("git", ""), ("rm", "")]),
+    ("make \\\n  test", [("make", "")]),                                  # continued line: one command
+    ("echo 'a\nb'", [("echo", "")]),                                      # quoted line end is text
+    ("if true; then rm x; fi", [("true", ""), ("rm", "")]),               # keywords are looked through
+    ("for f in *; do rm $f; done", [("rm", "")]),
+    ("case $x in a) rm y ;; esac", [("rm", "")]),
+    ("git log > out.txt 2>&1", [("git", "")]),                            # redirections are not programs
+])
+def test_command_programs_lines_and_keywords(cmd, want):
+    assert command_programs(cmd) == want
+
+
+def test_process_substitution_is_always_asked():
+    progs = command_programs("echo hi <(rm -rf x)")
+    assert progs[0][0] == "command substitution" and progs[0][1]
+    assert ("rm", "") in progs
+
+
+def test_here_document_is_always_asked():
+    progs = command_programs("python3 - <<EOF\nimport os\nEOF")
+    assert progs[0][0] == "here-document" and progs[0][1]
+    assert ("python3", "") in progs
+
+
 def test_command_substitution_is_always_asked():
     progs = command_programs("echo $(whoami)")
     assert progs[0][0] == "command substitution" and progs[0][1]
