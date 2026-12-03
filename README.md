@@ -60,6 +60,7 @@ llmcmd is the AI-plugin-for-VS-Code experience, without the editor and without t
 - [Big tasks and the context window](#big-tasks-and-the-context-window)
 - [Choosing a model](#choosing-a-model)
 - [Using vLLM](#using-vllm)
+- [MCP servers (KiCad and others)](#mcp-servers-kicad-and-others)
 - [Siri and voice](#siri-and-voice)
 - [Remote hosts](#remote-hosts)
 - [Running several instances](#running-several-instances)
@@ -295,6 +296,8 @@ Copying goes through `pbcopy` on macOS, so it works in Terminal.app as well as i
 | `--timeout SEC` | | `0` (none) | Time limit for each shell command |
 | `-v`, `--verbose` | | on | Show full tool output, plus a statistics box in the top-right corner (plain mode: tokens/s after each reply). On unless you switched it off with `/verbose`. |
 | `--no-verbose` | | | Turn verbose mode off for this run |
+| `--mcp-config FILE` | | `~/.llmcmd/mcp.json` | More MCP servers from this file (`mcpServers` JSON); `claude-desktop` and `cursor` name their config files. Repeatable |
+| `--no-mcp` | | off | Don't start any MCP servers |
 | `--no-start` | | off | Don't start `ollama serve` / `vllm serve` when nothing answers locally (or restart it after a crash) |
 | `--no-recover` | | off | When Ollama's model runner crashes mid-task, stop instead of restarting Ollama and repeating the request |
 | `--plan-min CHARS` | `LLMCMD_PLAN_MIN` | `200` | Requests at least this long (or with 3+ lines) start with a plan saved to `.llmcmd/plan.md`. `0` turns it off. |
@@ -334,6 +337,7 @@ Type these in the input box:
 | `/verbose` | Toggle verbose mode: full tool output and the statistics box. The choice is remembered. |
 | `/ctx`, `/ctx 256k`, `/ctx default` | Show or set the context size (`256k` = 262144 tokens, or a plain number). The model is reloaded with it right away, and the size is remembered for next time. `/ctx default` follows the model's own `num_ctx` again. |
 | `/think`, `/think high`, `/think default` | Show or set how hard the model thinks (`off`, `low`, `medium`, `high`, `max`). Remembered; shown in the statistics box's title. |
+| `/mcp`, `/mcp on NAME`, `/mcp off NAME`, `/mcp restart NAME` | The MCP servers and their state; switch one on or off for this session. See [MCP servers](#mcp-servers-kicad-and-others). |
 | `/context`, `/context compact`, `/context drop`, `/context step` | Show or switch what happens to old context. The choice is remembered. |
 | `/exit` | Quit (same as Ctrl-D) |
 
@@ -495,6 +499,67 @@ api_key_env = "VLLM_API_KEY"
 model   = "Qwen/Qwen3-32B"
 ```
 
+## MCP servers (KiCad and others)
+
+llmcmd can use the tools of [MCP](https://modelcontextprotocol.io) servers: KiCad, databases, issue trackers, anything that has an MCP server. Each server's tools become tools for your model, named `<server>__<tool>`, e.g. `kicad__add_symbol`, and the model uses them like its own.
+
+**Setting up.** Put the servers in `~/.llmcmd/mcp.json`, in the same `mcpServers` format Claude Desktop, Claude Code, Cursor and Cline use. `command` and `args` are what the server's own instructions say to run (use full paths: `~` isn't expanded):
+
+```json
+{
+  "mcpServers": {
+    "kicad": {
+      "command": "/Users/you/mcp-kicad/.venv/bin/python",
+      "args": ["/Users/you/mcp-kicad/main.py"],
+      "env": {"KICAD_SEARCH_PATHS": "/Users/you/devel"}
+    },
+    "tracker": {
+      "url": "https://example.com/mcp",
+      "headers": {"Authorization": "Bearer ${TRACKER_TOKEN}"}
+    }
+  }
+}
+```
+
+If you already have them in Claude Desktop, don't copy anything: `llmcmd --mcp-config claude-desktop` uses that file (and `--mcp-config cursor` uses Cursor's).
+
+At startup llmcmd starts the servers and lists them:
+
+```
+Starting MCP servers: kicad …
+  MCP kicad: ready, 31 tools (12 without approval)  [/Users/you/mcp-kicad/.venv/bin/python …]
+```
+
+**Approvals.** Tools the server marks as read-only (`readOnlyHint`) run straight away. Every other tool asks first, showing its arguments, like `write_file` does; "always" is remembered per project. By voice, nothing that needs approval runs. To skip approval for a server you trust, or for some of its tools:
+
+```json
+"kicad": {"command": "…", "args": ["…"], "trust": true}
+"kicad": {"command": "…", "args": ["…"], "autoApprove": ["run_erc", "export_netlist"]}
+```
+
+**More settings for a server** (all optional):
+
+| Key | |
+|---|---|
+| `disabled` | `true`: not started at all |
+| `autostart` | `false`: not started until `/mcp on NAME` |
+| `tools` / `excludeTools` | which of its tools the model sees |
+| `timeout` | seconds a tool call may take (default 300) |
+| `startupTimeout` | seconds to start (default 60) |
+| `cwd` | folder to start a local server in |
+
+`${VAR}` and `${VAR:-default}` in values are taken from the environment.
+
+**Smaller models and many tools.** Every tool's description is sent with every request: 30 tools can take a few thousand tokens of context, and a model like a 27B Qwen picks the wrong tool more often when it has many to choose from. Give it only the servers a task needs: `/mcp off NAME` switches one off for the session, `autostart: false` keeps one off until you need it, and `tools` keeps just the tools you use. llmcmd warns when more than 40 MCP tools are on.
+
+**Good to know**
+
+- Esc interrupts a running MCP call, as it does a shell command.
+- A server's log goes to `~/.llmcmd/mcp-logs/<name>.log`. If it fails to start, `/mcp` shows why, with the log's last lines.
+- Local servers (a `command`) and remote ones (a `url`, streamable HTTP) both work. The server is told the project folder as its root, so tools that work on "the current project" find it.
+- With a remote workspace (`user@host:/path`), the MCP servers still run on this machine.
+- Images a tool returns are not shown to the model; it gets a note that there was one.
+
 ## Siri and voice
 
 llmcmd can answer by voice. The Siri app in [`mac/`](mac/README.md) adds “Ask llmcmd”, “llmcmd plan status”, “Continue the plan in llmcmd” and “Stop llmcmd” to Siri, Shortcuts and Spotlight on macOS. Siri only handles the voice; your own model answers.
@@ -622,6 +687,8 @@ You can run llmcmd in several terminals at the same time against the same Ollama
 |---|---|
 | `~/.llmcmd/config.json` | Last model you picked, verbose on/off, plan box on/off, context mode, and which models need text tool mode |
 | `~/.llmcmd/ollama.log` | Output of the `ollama serve` that llmcmd started, if it started one |
+| `~/.llmcmd/mcp.json` | Your MCP servers (see [MCP servers](#mcp-servers-kicad-and-others)) |
+| `~/.llmcmd/mcp-logs/` | What each MCP server printed (its stderr) |
 | `<project>/.llmcmd/voice-session.json` | The last voice conversation of that folder, for follow-up questions (used for 15 minutes) |
 | `~/.llmcmd/vllm.log`, `vllm.json` | Output of the `vllm serve` that llmcmd started, and what it was started with (so the next llmcmd can take it over) |
 | `~/.llmcmd_history` | Your previous inputs, for ↑/↓ recall. Shared by all projects. |
@@ -720,6 +787,7 @@ llmcmd/
     ├── openai_client.py    the same for vLLM and other OpenAI-compatible servers (/v1/chat/completions)
     ├── vllm_server.py      starts, restarts and stops a local `vllm serve`
     ├── voice.py            voice mode: spoken answers, JSON, voice conversations, plan status
+    ├── mcp.py              MCP client: servers over stdio and HTTP, their tools as llmcmd tools
     ├── tools.py            file and shell tools, confined to the project folder
     ├── fs.py               filesystem backends: the tools' view of "the disk" (local)
     ├── remote.py           the SSH backend: SFTP files, remote commands, host keys, reconnect

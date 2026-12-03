@@ -260,6 +260,7 @@ THINK_LEVELS = ("off", "low", "medium", "high", "max")
 MAX_CRASH_RECOVERIES = 3   # restarts of Ollama in a row (without a good reply between) before giving up
 MIN_CRASH_CTX = 8192       # after a crash the context shrinks to 75%, but never below this
 BOOKKEEPING_TOOLS = {"update_tasks", "step_progress"}
+MCP_MARK = "\n\nMCP servers:"
 DROPPED = "(dropped: no longer needed)"   # an unneeded result in a round that still has needed ones   # shown in the plan box, not as tool lines
 DEFAULT_PLAN_MIN = 200   # requests this long (or with 3+ lines) get a plan saved to disk; 0 = off
 
@@ -360,6 +361,8 @@ class Agent:
         self.sink = sink or ui.ConsoleSink()
         self.cancel = threading.Event()
         ws.cancel = self.cancel  # Esc also kills a running shell command
+        self.mcp = None                # mcp.McpManager: the tools of MCP servers
+        self._mcp_tokens = 0
         # Models that need "text tool mode": tools described in the prompt, calls parsed from
         # the reply, instead of the server's native tool calling. Filled automatically when
         # the server rejects native tool calls; `on_text_tools` lets the UI persist it.
@@ -392,7 +395,42 @@ class Agent:
                        f"Follow them; they take precedence over the general rules above:\n"
                        f"<project_instructions>\n{text}\n</project_instructions>\n")
         prompt += self.prompt_extra
-        self.messages: list[dict] = [{"role": "system", "content": prompt}]
+        self.messages: list[dict] = [{"role": "system", "content": prompt + self._mcp_prompt()}]
+
+    # ------------------------------------------------------------------ MCP servers
+    def attach_mcp(self, manager) -> None:
+        """Use the tools of these MCP servers (mcp.McpManager) from now on."""
+        self.mcp = manager
+        manager.cancel = self.cancel        # Esc interrupts a running MCP call too
+        self.sync_mcp()
+
+    def sync_mcp(self) -> None:
+        """Bring the tool list and the system prompt in line with the servers that run now."""
+        for name in [n for n, t in self.tools.items() if t.mcp]:
+            del self.tools[name]
+        added = self.mcp.tools(set(self.tools)) if self.mcp else []
+        for t in added:
+            self.tools[t.name] = t
+        self._mcp_tokens = int(sum(len(json.dumps(t.schema())) for t in added) / self.CHARS_PER_TOKEN)
+        if self.messages:
+            head = self.messages[0]["content"]
+            cut = head.find(MCP_MARK)
+            self.messages[0]["content"] = (head[:cut] if cut >= 0 else head) + self._mcp_prompt()
+
+    def _mcp_prompt(self) -> str:
+        if not self.mcp:
+            return ""
+        ready = [s for s in self.mcp.servers.values() if s.state == "ready" and s.tools]
+        if not ready:
+            return ""
+        out = [MCP_MARK, "Tools named <server>__<tool> belong to these MCP servers (programs connected to "
+                         "llmcmd); use them for what they are made for:"]
+        for s in ready:
+            line = f"- {s.name}: {len(s.tools)} tools"
+            if s.instructions:
+                line += "\n  " + ui.short(" ".join(s.instructions.split()), 600)
+            out.append(line)
+        return "\n".join(out) + "\n"
 
     def _load_instructions(self) -> tuple[str | None, str]:
         """The project's instruction file (LLMCMD.md, AGENTS.md or CLAUDE.md in the root), if any."""
@@ -416,6 +454,10 @@ class Agent:
 
     # ------------------------------------------------------------------ permission text
     def _describe(self, tool: Tool, args: dict) -> tuple[str, str]:
+        if tool.mcp:
+            server, name = tool.mcp
+            detail = ui.short(json.dumps(args, ensure_ascii=False), 400)
+            return f"mcp:{server}:{name}", f"  MCP {server}: {name} {detail}"
         if tool.kind == "exec":
             cmd = str(args.get("command", ""))
             return "run_command", f"  $ {cmd}  (cwd: {args.get('cwd', '.')})"
@@ -546,7 +588,7 @@ class Agent:
         return n
 
     def _tokens(self) -> int:
-        schema = 2500  # tool definitions + template overhead, roughly
+        schema = 2500 + self._mcp_tokens  # tool definitions + template overhead, roughly
         return schema + int(sum(self._msg_chars(m) for m in self.messages) / self.CHARS_PER_TOKEN)
 
     def _fit_context(self) -> None:
@@ -1068,6 +1110,9 @@ class Agent:
         for _ in steps:
             if self.context_mode == "step":
                 self._forget_finished_steps()
+            if self.mcp and self.mcp.changed:       # a server's tool list changed
+                self.mcp.refresh()
+                self.sync_mcp()
             self._fit_context()
             # Stream text out, but hold it back while it looks like the model is
             # writing a tool call as JSON text, so the raw JSON isn't shown.

@@ -24,7 +24,7 @@ from textual.message import Message
 from textual.widgets import Button, Input, Markdown, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
-from . import REPO_URL, __version__, ui
+from . import REPO_URL, __version__, mcp, ui
 from .agent import CONTEXT_MODES, THINK_LEVELS, Agent, parse_ctx
 from .ollama_client import OllamaClient, OllamaError
 
@@ -47,6 +47,7 @@ HELP = """\
 /ctx [size]       context size, e.g. /ctx 256k (remembered); /ctx default follows the model
 /think [level]    how hard the model thinks: off, low, medium, high, max (remembered)
 /context [mode]   old context: compact (default), drop, or step (forget each finished plan step)
+/mcp [on|off|restart NAME]  MCP servers and their tools (see ~/.llmcmd/mcp.json)
 /exit             quit (or Ctrl-D)
 The conversation is kept only while llmcmd runs: quitting or /clear resets the model's context.
 Mouse-drag marks text anywhere in the chat; Ctrl-C copies the marked text (paste with Cmd-V).
@@ -800,6 +801,13 @@ class LlmcmdApp(App):
         self.add_line(Text.assemble(("$> ", "bold blue"), (text, "bold")), "user")
         self.run_agent(text)
 
+    @work(thread=True, exclusive=True, group="mcp")
+    def mcp_command(self, arg: str) -> None:
+        if arg.split()[:1] in (["on"], ["restart"]):
+            self.call_from_thread(self.add_line, Text(f"Starting MCP server {arg.split()[-1]} …", style="dim"), "notice")
+        text = mcp.command(self.agent.mcp, arg, self.agent.sync_mcp)
+        self.call_from_thread(self.add_line, Text(text, style="dim"), "notice")
+
     @work(thread=True, exclusive=True, group="agent")
     def run_agent(self, text: str, resume: bool = False) -> None:
         self.busy = True
@@ -913,6 +921,11 @@ class LlmcmdApp(App):
                 n = text.count("\n") + 1
                 say(f"Copied {'the whole conversation' if arg == 'all' else 'the last reply'} "
                     f"({n} line{'s' if n != 1 else ''}) to the clipboard.")
+        elif cmd == "/mcp":
+            if arg and self.busy:
+                say("Wait until the model has finished (or press Esc), then switch MCP servers.", "yellow")
+            else:
+                self.mcp_command(arg)
         elif cmd == "/ctx":
             if arg == "default" or (arg and parse_ctx(arg)):
                 a.set_ctx(None if arg == "default" else parse_ctx(arg))

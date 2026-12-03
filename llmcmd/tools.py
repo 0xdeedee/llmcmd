@@ -34,7 +34,9 @@ class Tool:
     description: str
     parameters: dict
     func: Callable[..., str]
-    kind: str  # "read" (no permission), "write" or "exec" (needs permission)
+    kind: str  # "read" (no permission), "write", "exec" or "mcp" (needs permission)
+    raw_args: bool = False         # func takes the arguments dict as it is (MCP tools)
+    mcp: tuple[str, str] | None = None   # (server, tool name on the server) for MCP tools
 
     def schema(self) -> dict:
         return {
@@ -432,6 +434,8 @@ def build_tools(ws: Workspace) -> dict[str, Tool]:
 
 
 def call_tool(tool: Tool, args: dict[str, Any]) -> str:
+    if tool.raw_args:                     # the server checks its own arguments
+        return tool.func(args)
     allowed = set(tool.parameters.get("properties", {}))
     clean = {k: v for k, v in args.items() if k in allowed and v is not None}
     missing = [r for r in tool.parameters.get("required", []) if r not in clean]

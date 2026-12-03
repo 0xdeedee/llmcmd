@@ -6,6 +6,7 @@ import argparse
 import atexit
 import time
 import json
+import atexit
 import os
 import re
 import shlex
@@ -14,7 +15,7 @@ from pathlib import Path
 
 from . import REPO_URL, __version__, ui
 from . import config as hostcfg
-from . import voice
+from . import mcp, voice
 from .voice import ACTIONS as VOICE_ACTIONS
 from .agent import CONTEXT_MODES, THINK_LEVELS, Agent, parse_ctx
 from .ollama_client import OllamaClient, OllamaError
@@ -36,6 +37,7 @@ HELP = """Commands:
   /verbose            toggle showing full tool output and speed
   /ctx [size]         context size, e.g. /ctx 256k (remembered); /ctx default follows the model
   /think [level]      how hard the model thinks: off, low, medium, high, max (remembered)
+  /mcp [on|off|restart NAME]  MCP servers and their tools (configured in ~/.llmcmd/mcp.json)
   /context [mode]     what to do with old context: compact (default), drop, or step
                       (delete each plan step's messages when it's done)
   /exit               quit (or Ctrl-D)
@@ -252,6 +254,10 @@ def repl(agent: Agent, client: OllamaClient, first: str | None = None) -> None:
                     print("\n".join("  " + l for l in ui.task_lines(agent.tasks)))
                 else:
                     print(ui.dim("No task list yet. The model creates one for requests with several steps."))
+            elif cmd == "/mcp":
+                if arg.split()[:1] in (["on"], ["restart"]):
+                    print(ui.dim(f"Starting MCP server {arg.split()[-1]} …"))
+                print(mcp.command(agent.mcp, arg, agent.sync_mcp))
             elif cmd == "/ctx":
                 if arg == "default":
                     agent.set_ctx(None)
@@ -463,6 +469,11 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
                         "note when the window fills up (default); 'drop' deletes the oldest messages; "
                         "'step' deletes each plan step's tool calls and outputs as soon as the step is done "
                         "(env LLMCMD_CONTEXT_MODE; /context switches and remembers it)")
+    p.add_argument("--mcp-config", action="append", default=[], metavar="FILE",
+                   help="MCP servers from this file too (mcpServers JSON, like Claude Desktop's); "
+                        "\"claude-desktop\" and \"cursor\" name theirs. ~/.llmcmd/mcp.json is always read. "
+                        "Repeatable")
+    p.add_argument("--no-mcp", action="store_true", help="don't start any MCP servers")
     p.add_argument("--no-start", action="store_true",
                    help="don't start Ollama / vLLM automatically when it isn't running")
     v = p.add_argument_group("voice (Siri; see mac/ for the Siri app)")
@@ -503,6 +514,30 @@ home:         https://github.com/0xDEEDEE/llmcmd  (a ⭐ helps others find it)""
         raise SystemExit(1) from None
     finally:
         sys.stdout = out
+
+
+def start_mcp(agent: Agent, args, ws) -> None:
+    """Start the configured MCP servers and give their tools to the agent."""
+    if args.no_mcp:
+        return
+    configs, problems = mcp.load_config(args.mcp_config)
+    for p in problems:
+        print(ui.warn(f"MCP config: {p}"))
+    if not configs:
+        return
+    manager = mcp.McpManager(configs, root=None if ws.is_remote else str(ws.root))
+    starting = [s.name for s in manager.servers.values() if s.autostart]
+    if starting:
+        print(ui.dim(f"Starting MCP servers: {', '.join(starting)} …"))
+    manager.start()
+    atexit.register(manager.close)
+    agent.attach_mcp(manager)
+    for line in manager.status_lines():
+        print(ui.dim("  MCP " + line) if ": ready" in line else ui.warn("  MCP " + line))
+    n = sum(1 for t in agent.tools.values() if t.mcp)
+    if n > 40:
+        print(ui.warn(f"  {n} MCP tools take about {agent._mcp_tokens} tokens of context in every request, "
+                      f"and many tools confuse smaller models. /mcp off NAME switches off what you don't need."))
 
 
 def _run(args, out=None) -> None:
@@ -664,6 +699,7 @@ def _run(args, out=None) -> None:
         sys.exit(ui.red(f"Unknown think level {think!r}. Use: {', '.join(THINK_LEVELS)}"))
     agent.think = think or None
     agent.auto_recover = not args.no_recover
+    start_mcp(agent, args, ws)
     if args.plan_min is not None:
         agent.plan_min = max(0, args.plan_min)
     elif os.environ.get("LLMCMD_PLAN_MIN", "").strip().isdigit():

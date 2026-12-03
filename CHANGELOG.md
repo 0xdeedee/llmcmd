@@ -6,6 +6,12 @@ All notable changes to llmcmd are listed here. The format follows
 
 ## [Unreleased]
 
+### Added (MCP)
+- **MCP servers** (KiCad and anything else with an MCP server): their tools become tools for the model, named `<server>__<tool>`. Servers come from `~/.llmcmd/mcp.json` and `--mcp-config FILE`, in the `mcpServers` format of Claude Desktop, Claude Code, Cursor and Cline (`--mcp-config claude-desktop` / `cursor` use those apps' files). Local (stdio) and remote (streamable HTTP) servers; `${VAR}` in values; per server `disabled`, `autostart`, `tools` / `excludeTools`, `timeout`, `startupTimeout`, `cwd`.
+- Read-only tools (`readOnlyHint`) run without asking; the others ask like `write_file`, with their arguments shown ("always" is remembered per project). `trust` and `autoApprove` skip approval for a server or some of its tools. By voice, nothing that needs approval runs.
+- `/mcp` lists the servers (ready, tool count, or why one failed, with its log's last lines); `/mcp on|off|restart NAME` for this session. `--no-mcp`. A warning when more than 40 MCP tools are on, since every tool costs context and confuses smaller models.
+- Esc interrupts a running MCP call; a server's changed tool list is picked up before the next request; the server's own instructions go into the system prompt; logs in `~/.llmcmd/mcp-logs/`.
+
 ### Added (Siri and voice)
 - **llmcmd for Siri** (`mac/`): a macOS menu bar app that gives Siri, Shortcuts and Spotlight the actions “Ask llmcmd” (about a named project; follow-ups continue the conversation), “llmcmd plan status”, “Continue the plan in llmcmd”, “Stop llmcmd” and “New llmcmd conversation”. Answers that take longer than Siri waits arrive as a notification. Settings: project folders (the names Siri understands, a default), llmcmd's path, what voice requests may do, extra options. Built and installed with `mac/build.sh`.
 - **Voice mode** (`--voice`): answers once and prints only a short plain-text answer for reading aloud (the model is told so; Markdown and code are stripped; long answers are cut at a sentence). Changes and commands are refused, since nobody can approve them by voice; `--voice-actions saved` allows what was approved before, `all` everything. The folder's voice conversation is kept for 15 minutes for follow-ups (`--new` starts over). Errors come back as answers.

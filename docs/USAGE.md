@@ -297,6 +297,10 @@ llmcmd --stop-server                                   # vLLM keeps running betw
 
 If `vllm` isn't on your PATH, point llmcmd at it: `export LLMCMD_VLLM=/opt/vllm/.venv/bin/vllm`. A vLLM server in the hosts file gets `type = "vllm"`. See [Using vLLM](../README.md#using-vllm) for the details.
 
+**Using KiCad and other MCP servers**
+
+If a program has an MCP server (KiCad, a database, your issue tracker), llmcmd's model can use it. Put the servers in `~/.llmcmd/mcp.json` (the same format as Claude Desktop's), or reuse Claude Desktop's: `llmcmd --mcp-config claude-desktop`. Then just ask: "add a 10k pull-up on the reset line and run ERC". Tools that change things ask first. `/mcp` shows the servers; `/mcp off NAME` switches one off, which helps smaller models choose the right tool. Details: [MCP servers](../README.md#mcp-servers-kicad-and-others).
+
 **Asking by voice (Siri)**
 
 On a Mac, the Siri app in [`mac/`](../mac/README.md) lets you say “Hey Siri, ask llmcmd about yoyo” and hear your own model's answer. Build it once with `mac/build.sh` (needs Xcode), then add your project folders in its menu bar window. By voice, llmcmd only reads and searches unless you allow more. Without the app, `llmcmd --voice "question"` prints just the short answer, for your own scripts and shortcuts.
@@ -334,6 +338,7 @@ On a Mac, the Siri app in [`mac/`](../mac/README.md) lets you say “Hey Siri, a
 | `/perms`, `/reset-perms` | Show or forget approvals |
 | `/verbose` | Statistics box (speed, context use, tokens) and full tool output: on by default, toggle is remembered |
 | `/ctx 256k` | Set the context size from inside llmcmd (remembered; `/ctx default` follows the model) |
+| `/mcp` | Show the MCP servers; `/mcp off kicad` / `/mcp on kicad` switches one off or on |
 | `/think max` | Let the model think as hard as it can (`off`, `low`, `medium`, `high`, `max`, or `default`) |
 | `/context drop` | Delete old messages when the context fills up, instead of compacting them (`/context compact` switches back) |
 | `/context step` | Delete each plan step's tool calls and outputs as soon as the step is done |
