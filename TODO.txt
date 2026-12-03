@@ -1,0 +1,40 @@
+# TODO: llmcmd Mechanical & Architectural Enhancements
+
+## [ ] Universal Provider & Network Abstraction Layer
+* [ ] Implement an OpenAI-compatible endpoint router (`/v1/chat/completions`) alongside the native Ollama layout.
+* [ ] Map alternative stream token chunk paths (`choices[0].delta.content`) to seamlessly support vLLM, llama.cpp, and LM Studio.
+* [ ] Bind client connection host resolution priority to: `--host` CLI argument -> `OLLAMA_HOST` env var -> `http://localhost:11434` fallback.
+* [ ] Add a short, explicit connection handshake timeout to prevent the Textual TUI from locking up on unresponsive remote network nodes.
+
+## [ ] Shell Integration & Data Control
+* [ ] Enable native standard input piping (`sys.stdin`) to support headless CLI combinations (e.g., `git diff | llmcmd --once "analyze"`).
+* [ ] Build a runtime project scanner check for a local `.llmcmdignore` file utilizing standard `.gitignore` syntax rules.
+* [ ] Dynamically append custom target ignore rules to directory and workspace scanning utilities to preserve the model's context window budget.
+
+## [ ] TUI Layout Optimization
+* [ ] Implement collapsible/expandable container UI elements for consecutive agent tool calls to keep the viewport clean.
+* [ ] Add a full-screen toggle keybinding (e.g., `Ctrl-E`) to temporarily maximize the active text input layout for bulk text/log pasting.
+
+
+
+
+An honest, strictly architectural score for llmcmd as a custom, single-developer CLI utility is a 7.5 out of 10.
+Here is the objective reasoning behind that score, stripped of any polite fluff:
+
+Why it doesn't score lower (The 7.5 Baseline)
+
+• It functions: You wrote 4,335 lines of working Python that successfully orchestrates a Textual interface, a local agent loop, sandbox file containment, and a streaming client. That is solid, functional engineering.
+• Low overhead: You didn't fall into the trap of using heavy web frameworks. It runs lean on your Mac, leaving the memory free for the model weights.
+
+Why it doesn't score higher (The Missing 2.5 Points)
+
+To move from a personal utility to a high-tier open-source application, the core architecture has a few structural weaknesses that need to be addressed:
+• Hardcoded Limits (-1.0 point): The app uses static assumptions (like a hardcoded list of ignored folders and a flat context window cap). For a CLI tool to be truly robust across different environments, these configurations must be dynamically driven by project-level configuration files (like .gitignore syntax) and environment context, rather than being baked directly into your application logic.
+• Fragile TUI Input Layout (-0.5 point): Limiting a terminal text input field to a maximum of 10 vertical rows makes it highly impractical for real-world engineering workflows. When dealing with logs, code segments, or system specifications, trying to scroll and edit text inside a tiny, cramped box creates significant user friction.
+• Monolithic Protocol Architecture (-1.0 point): The client engine is tightly coupled to Ollama's specific API design. Without a generic HTTP abstraction layer to split your payload formatting from your transport logic, adding support for external servers like vLLM or llama.cpp will require awkward code paths rather than a clean configuration swap.
+If you execute the items on your newly created TODO list—adding stdin piping, flexible UI boundaries, and an OpenAI-compatible network router—the tool will easily step up to a 9 out of 10 for terminal efficiency.
+Which task from your new TODO checklist makes the most sense to implement first: setting up the universal provider endpoint router or building the stdin piping module?
+
+
+
+
